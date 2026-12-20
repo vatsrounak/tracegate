@@ -28,6 +28,7 @@ export function Setup() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<null | 'seed' | 'resume' | 'check' | 'load'>(null);
   const [spaceId, setSpaceId] = useState('');
+  const [manualSpace, setManualSpace] = useState(false);
   const [projectKey, setProjectKey] = useState('');
   const ticket = useRef(0);
   // One request id per seed attempt, so a double click is de-duplicated by the server.
@@ -54,6 +55,12 @@ export function Setup() {
     void load();
   }, [load]);
 
+  // Auto-select the first space once the list arrives (never overwrite a choice the user made).
+  const firstSpace = model?.spaces?.[0]?.id;
+  useEffect(() => {
+    if (firstSpace) setSpaceId((cur) => cur || firstSpace);
+  }, [firstSpace]);
+
   const seed = async () => {
     if (!spaceId.trim()) return;
     seedId.current ??= newRequestId();
@@ -67,6 +74,13 @@ export function Setup() {
     });
     take(n, r);
     if (r.ok) seedId.current = null;
+    // A resolver call is time-boxed, so a long seed comes back still SEEDING. Keep resuming a few times.
+    let last = r;
+    for (let i = 0; i < 4 && last.ok && last.data.phase === 'SEEDING' && !last.data.instructions.includes('Last problem'); i++) {
+      setBusy('resume');
+      last = await call('resume', { requestId: newRequestId() });
+      take(n, last);
+    }
     setBusy(null);
   };
 
@@ -105,7 +119,9 @@ export function Setup() {
   const wf = workflowText[model.workflow];
   const needsWorkflow = model.workflow === 'MISSING' || model.workflow === 'UNKNOWN';
   const canSeed = model.phase === 'EMPTY';
-  const canResume = model.phase === 'SEEDING' || model.phase === 'RECOVERY';
+  const canResume = model.phase === 'SEEDING' || model.phase === 'RESETTING' || model.phase === 'RECOVERY';
+  const spaces = model.spaces ?? [];
+  const useSelect = spaces.length > 0 && !manualSpace;
 
   return (
     <main className="panel setup" aria-busy={busy !== null}>
@@ -161,10 +177,41 @@ export function Setup() {
           }}
         >
           <h3 className="row-title">Seed the demo</h3>
-          <label className="field" htmlFor="space">
-            Confluence space ID (a space you can write to)
-          </label>
-          <input id="space" value={spaceId} onChange={(e) => setSpaceId(e.target.value)} inputMode="numeric" autoComplete="off" />
+          {useSelect ? (
+            <>
+              <label className="field" htmlFor="space">
+                Confluence space (the SOP page is created here)
+              </label>
+              <select id="space" value={spaceId} onChange={(e) => setSpaceId(e.target.value)}>
+                {spaces.map((sp) => (
+                  <option key={sp.id} value={sp.id}>
+                    {sp.name} ({sp.key})
+                  </option>
+                ))}
+              </select>
+              <div>
+                <button type="button" className="btn btn-link" onClick={() => setManualSpace(true)}>
+                  Enter a space ID instead
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <label className="field" htmlFor="space">
+                {spaces.length === 0
+                  ? 'Confluence space ID (no spaces were found automatically)'
+                  : 'Confluence space ID'}
+              </label>
+              <input id="space" value={spaceId} onChange={(e) => setSpaceId(e.target.value)} inputMode="numeric" autoComplete="off" />
+              {spaces.length > 0 && (
+                <div>
+                  <button type="button" className="btn btn-link" onClick={() => setManualSpace(false)}>
+                    Pick from the list
+                  </button>
+                </div>
+              )}
+            </>
+          )}
           <label className="field" htmlFor="project">
             Jira project key (optional, a company-managed project is created when empty)
           </label>

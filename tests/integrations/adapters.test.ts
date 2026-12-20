@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { actorFromResolverContext, decodeValidatorPayload, isPageOwner } from '../../src/integrations/auth';
 import { createPage, decodePage, getPageSnapshot, updatePage } from '../../src/integrations/confluence';
 import { SOP_CYPHER, SOP_QUERY, issueAri, resolveSopViaGraph, type TwgRequest } from '../../src/integrations/graph';
-import type { HttpFn, HttpResponse } from '../../src/integrations/http';
+import { requestJson, type HttpFn, type HttpResponse } from '../../src/integrations/http';
 import {
   buildWorkflowCreateBody,
   classifyProbe,
@@ -12,6 +12,7 @@ import {
   readRequirementBaseline,
   resolveSopViaRemoteLink,
   transitionIssue,
+  writeRequirementBaseline,
 } from '../../src/integrations/jira';
 import { SOP_LINK_RELATIONSHIP, pageIdFromUrl } from '../../src/integrations/links';
 
@@ -401,5 +402,29 @@ describe('auth helpers', () => {
     expect(pageIdFromUrl(PAGE_URL)).toBe('3670017');
     expect(pageIdFromUrl('https://x/wiki/pages/viewpage.action?pageId=42')).toBe('42');
     expect(pageIdFromUrl('https://x/wiki/spaces/S/overview')).toBeUndefined();
+  });
+});
+
+describe('empty 2xx bodies', () => {
+  it.each([200, 201, 204])('HTTP %i with an empty body is a success with null json', async (status) => {
+    expect(await requestJson(http(res(status, '')), '/x', undefined)).toEqual({ ok: true, value: { status, json: null } });
+    expect(await requestJson(http(res(status, '  \n')), '/x', undefined)).toEqual({ ok: true, value: { status, json: null } });
+  });
+
+  it('still maps a non-empty unparseable body to BAD_DATA and non-2xx to its cause', async () => {
+    expect(await requestJson(http(res(200, '{nope')), '/x', undefined)).toEqual({ ok: false, cause: 'BAD_DATA' });
+    expect(await requestJson(http(res(500, '')), '/x', undefined)).toEqual({ ok: false, cause: 'UPSTREAM' });
+  });
+
+  it('writeRequirementBaseline succeeds when PUT issue property answers 200 or 201 with no body', async () => {
+    const rev = { requirementIssueId: '1', rev: 4, text: 't', buildId: 'DEMO-004', testIssueId: '2', expectedPageId: '3', expectedSpaceId: '4', ownerId: 'a' };
+    expect(await writeRequirementBaseline(http(res(200, '')), rev)).toEqual({ ok: true, value: null });
+    expect(await writeRequirementBaseline(http(res(201, '')), rev)).toEqual({ ok: true, value: null });
+  });
+
+  it('an empty body never decodes to evidence (reads still fail closed)', async () => {
+    expect((await readRequirementBaseline(http(res(200, '')), '10')).ok).toBe(false);
+    expect((await getPageSnapshot({ http: http(res(200, '')), cloudId: 'c', pageId: '1' })).ok).toBe(false);
+    expect((await resolveSopViaRemoteLink({ http: http(res(200, '')), cloudId: 'c', issueId: '1' })).ok).toBe(false);
   });
 });

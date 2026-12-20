@@ -136,6 +136,12 @@ export interface Resources {
   testId?: ID;
   pageId?: ID;
   remoteLinkId?: ID;
+  /** Issue type id of the Change issue; `checkSetup` passes it to POST /rest/api/3/workflows (projectAndIssueTypes). */
+  changeIssueTypeId?: ID;
+  /** Id of the `Approved` status (target of the gated transition); used to find the validator in the workflow. */
+  approvedStatusId?: ID;
+  /** Baseline SOP title; the instant reset restores it as the next Confluence version. */
+  pageTitle?: string;
   baselineReviewedVersion?: number; // e.g., 6 on first seed, (N-1) after instant reset
 }
 
@@ -209,6 +215,12 @@ export interface PanelModel {
   scenarioNote?: string;
 }
 
+export interface ConfluenceSpaceOption {
+  id: ID;
+  key: string;
+  name: string;
+}
+
 export interface SetupModel {
   phase: Phase;
   linkMode: LinkMode;
@@ -217,6 +229,8 @@ export interface SetupModel {
   step: string;
   changeUrl?: string;
   instructions: string;
+  /** Confluence spaces the setup user can see (only filled while the scenario is not seeded yet). */
+  spaces?: ConfluenceSpaceOption[];
 }
 
 export interface Command {

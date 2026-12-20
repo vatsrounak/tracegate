@@ -108,7 +108,7 @@ legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
 .radio { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
 .radio input { margin-top: 3px; }
 .field { font-weight: 600; font-size: 12px; margin-top: 4px; }
-textarea, input[type='text'], input:not([type]) {
+textarea, select, input[type='text'], input:not([type]) {
   width: 100%; padding: 6px 8px; border: 1px solid var(--tg-border); border-radius: 4px;
   background: var(--tg-surface); color: var(--tg-text); font: inherit; resize: vertical;
 }
@@ -122,6 +122,7 @@ textarea, input[type='text'], input:not([type]) {
 .btn-primary { background: var(--tg-brand); border-color: var(--tg-brand); color: var(--tg-on-brand); }
 .btn-primary:hover:not(:disabled) { background: var(--tg-brand-hover); filter: none; }
 .btn-danger { background: var(--tg-bad-bold); border-color: var(--tg-bad-bold); color: var(--tg-on-brand); }
+.btn-link { background: transparent; border-color: transparent; color: var(--tg-brand); padding: 2px 0; font-weight: 500; text-decoration: underline; }
 .btn-subtle { background: transparent; border-color: transparent; color: var(--tg-subtle); }
 :focus-visible { outline: 2px solid var(--tg-focus); outline-offset: 2px; }
 

@@ -48,8 +48,15 @@ export interface ValidatorContext {
 
 export type ValidatorContextResult = { ok: true; value: ValidatorContext } | { ok: false };
 
-/** Decode the `jira:workflowValidator` payload (keys verified live, docs/platform-checks.md section 4). */
-export function decodeValidatorPayload(payload: unknown): ValidatorContextResult {
+const idText = (v: unknown): string | undefined =>
+  isNonEmptyString(v) ? v : typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? String(v) : undefined;
+
+/**
+ * Decode the `jira:workflowValidator` payload (keys verified live, docs/platform-checks.md section 4).
+ * `issue.id` may be a string or a safe integer. `cloudId` comes from `payload.context.cloudId`, then the
+ * handler's second argument `ctx.cloudId`, then `fallbackCloudId` (from the app context, supplied by the caller).
+ */
+export function decodeValidatorPayload(payload: unknown, ctx?: unknown, fallbackCloudId?: string): ValidatorContextResult {
   if (!isObject(payload)) return { ok: false };
   const issue = isObject(payload.issue) ? payload.issue : {};
   const context = isObject(payload.context) ? payload.context : {};
@@ -57,18 +64,21 @@ export function decodeValidatorPayload(payload: unknown): ValidatorContextResult
   const transition = isObject(payload.transition) ? payload.transition : {};
   const from = isObject(transition.from) ? transition.from : {};
   const to = isObject(transition.to) ? transition.to : {};
-  if (!isNonEmptyString(issue.id) || !isNonEmptyString(issue.key) || !isNonEmptyString(context.cloudId)) {
-    return { ok: false };
-  }
+  const second = isObject(ctx) ? ctx : {};
+  const cloudId = [context.cloudId, second.cloudId, fallbackCloudId].find(isNonEmptyString);
+  const issueId = idText(issue.id);
+  if (!issueId || !isNonEmptyString(issue.key) || !cloudId) return { ok: false };
+  const fromId = idText(from.id);
+  const toId = idText(to.id);
   return {
     ok: true,
     value: {
-      cloudId: context.cloudId,
-      issueId: issue.id,
+      cloudId,
+      issueId,
       issueKey: issue.key,
       actorId: isNonEmptyString(user.accountId) ? user.accountId : '',
-      ...(isNonEmptyString(from.id) ? { fromStatusId: from.id } : {}),
-      ...(isNonEmptyString(to.id) ? { toStatusId: to.id } : {}),
+      ...(fromId ? { fromStatusId: fromId } : {}),
+      ...(toId ? { toStatusId: toId } : {}),
     },
   };
 }

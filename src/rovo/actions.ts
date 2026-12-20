@@ -1,0 +1,124 @@
+/**
+ * Rovo actions. Both are read-only (`actionVerb: GET`): they evaluate through the same server service
+ * as the issue panel and the workflow validator, using the invoking user's permissions (asUser reads).
+ * No action here records a verification run, submits an attestation, or transitions an issue.
+ *
+ * Trust: the work item comes from the platform-supplied `context.jira` when present. The model-filled
+ * `issueKey` input is only used as a fallback and is resolved through the user's own Jira permissions.
+ * No Forge LLM is called; everything is deterministic.
+ */
+import { requestJson, isNonEmptyString, isObject, safeId } from '../integrations/http';
+import type { AgentActions, Draft, ID, PanelModel, Read } from '../shared/contracts';
+import type { Deps } from '../server/deps';
+import { buildPanel, evaluateIssue, type EvalResult } from '../server/evaluation';
+import { liveDeps } from '../server/live';
+
+export type Area = 'verification' | 'attestation';
+
+export type ExplainResult = AgentActions['explain'][1] | { available: false; message: string };
+export type DraftResult = Draft | null | { available: false; message: string };
+
+const SAFE_ERROR = 'TraceGate could not read this work item with your permissions, so nothing can be explained.';
+const KEY_RE = /^[A-Z][A-Z0-9]{1,9}-\d{1,9}$/;
+
+interface Target {
+  cloudId: ID;
+  issueId: ID;
+  issueKey: string;
+  browseBase: string;
+}
+
+const text = (v: unknown): string | undefined =>
+  typeof v === 'string' && v.trim() ? v.trim() : typeof v === 'number' && Number.isSafeInteger(v) ? String(v) : undefined;
+
+async function resolveTarget(deps: Deps, payload: unknown): Promise<Read<Target>> {
+  const p = isObject(payload) ? payload : {};
+  const ctx = isObject(p.context) ? p.context : {};
+  const jira = isObject(ctx.jira) ? ctx.jira : {};
+  const cloudId = text(ctx.cloudId);
+  if (!cloudId || !safeId(cloudId)) return { ok: false, cause: 'ACCESS' };
+
+  const ctxKey = text(jira.issueKey);
+  const inputKey = text(p.issueKey)?.toUpperCase();
+  const key = ctxKey && KEY_RE.test(ctxKey) ? ctxKey : inputKey && KEY_RE.test(inputKey) ? inputKey : undefined;
+  let issueId = text(jira.issueId);
+
+  if (!issueId) {
+    if (!key) return { ok: false, cause: 'MISSING' };
+    const r = await requestJson(deps.jiraUser, `/rest/api/3/issue/${key}?fields=summary`, { headers: { Accept: 'application/json' } });
+    if (!r.ok) return r;
+    const id = isObject(r.value.json) ? r.value.json.id : undefined;
+    if (!isNonEmptyString(id)) return { ok: false, cause: 'BAD_DATA' };
+    issueId = id;
+  }
+  const url = text(jira.url);
+  const origin = url && /^https:\/\/[^/]+/.test(url) ? /^https:\/\/[^/]+/.exec(url)![0] : '';
+  return { ok: true, value: { cloudId, issueId, issueKey: key ?? '', browseBase: origin } };
+}
+
+/** Deterministic remediation draft, or null when that area is not blocked by evidence. Pure. */
+export function draftFor(ev: EvalResult, panel: PanelModel, area: Area): Draft | null {
+  const changeId = ev.doc?.scenario.resources.changeId;
+  const req = panel.requirement;
+  if (!ev.managed || !changeId || !req) return null;
+  const blockers = panel.evaluation.findings.filter((f) => f.area === area && f.code !== 'UNABLE_TO_VERIFY');
+  if (blockers.length === 0) return null;
+  const reasons = blockers.map((f) => `- ${f.message}`).join('\n');
+  if (area === 'verification') {
+    return {
+      key: `${changeId}/${panel.generation}/${req.rev}/verification`,
+      parentId: changeId,
+      summary: `TraceGate: run verification for Rev ${req.rev} (${req.buildId})`,
+      description:
+        `Approval of this change is blocked by its verification evidence.\n${reasons}\n` +
+        `Next step: open the TraceGate panel on the change and run the Rev ${req.rev} verification for build ${req.buildId} against test ${req.testIssueId}.`,
+    };
+  }
+  const live = panel.page ? ` (live version v${panel.page.version})` : '';
+  return {
+    key: `${changeId}/${panel.generation}/${req.rev}/attestation`,
+    parentId: changeId,
+    summary: `TraceGate: record the SOP owner impact review for Rev ${req.rev}`,
+    description:
+      `Approval of this change is blocked by its SOP impact review.\n${reasons}\n` +
+      `Next step: the SOP owner opens the TraceGate panel on the change and records an impact review for Rev ${req.rev} against the current SOP${live}.`,
+  };
+}
+
+export async function explainWith(deps: Deps, payload: unknown): Promise<ExplainResult> {
+  try {
+    const t = await resolveTarget(deps, payload);
+    if (!t.ok) return { available: false, message: SAFE_ERROR };
+    const ev = await evaluateIssue(deps, { cloudId: t.value.cloudId, issueId: t.value.issueId, surface: 'ROVO' });
+    const panel = buildPanel(ev);
+    return {
+      evaluation: panel.evaluation,
+      ...(panel.requirement ? { requirement: panel.requirement } : {}),
+      ...(panel.lastTest ? { lastTest: panel.lastTest } : {}),
+      ...(panel.lastReview ? { lastReview: panel.lastReview } : {}),
+      ...(panel.page ? { page: panel.page } : {}),
+      panelUrl: `${t.value.browseBase}/browse/${t.value.issueKey}`,
+    };
+  } catch {
+    return { available: false, message: SAFE_ERROR };
+  }
+}
+
+export async function draftRemediationWith(deps: Deps, payload: unknown): Promise<DraftResult> {
+  try {
+    const p = isObject(payload) ? payload : {};
+    const area = p.area;
+    if (area !== 'verification' && area !== 'attestation') {
+      return { available: false, message: 'area must be "verification" or "attestation".' };
+    }
+    const t = await resolveTarget(deps, payload);
+    if (!t.ok) return { available: false, message: SAFE_ERROR };
+    const ev = await evaluateIssue(deps, { cloudId: t.value.cloudId, issueId: t.value.issueId, surface: 'ROVO' });
+    return draftFor(ev, buildPanel(ev), area);
+  } catch {
+    return { available: false, message: SAFE_ERROR };
+  }
+}
+
+export const explain = (payload: unknown): Promise<ExplainResult> => explainWith(liveDeps(), payload);
+export const draftRemediation = (payload: unknown): Promise<DraftResult> => draftRemediationWith(liveDeps(), payload);

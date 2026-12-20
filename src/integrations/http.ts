@@ -69,6 +69,8 @@ export async function requestJson(
         if (cause) return { ok: false, cause };
         if (res.status === 204) return { ok: true, value: { status: 204, json: null } };
         const text = await res.text();
+        // A 2xx with no body (for example PUT issue property, 201 issueLink) is a success with no JSON.
+        if (!text.trim()) return { ok: true, value: { status: res.status, json: null } };
         try {
           return { ok: true, value: { status: res.status, json: JSON.parse(text) as unknown } };
         } catch {

@@ -5,33 +5,90 @@ modules:
       icon: https://developer.atlassian.com/platform/forge/images/issue-panel-icon.svg
       resource: ui
       resolver:
-        function: spike-resolver
+        function: tracegate-resolver
       viewportSize: large
   jira:adminPage:
     - key: tracegate-setup
       title: TraceGate Setup
       resource: ui
       resolver:
-        function: spike-resolver
+        function: tracegate-resolver
+  jira:globalPage:
+    - key: tracegate-home
+      title: TraceGate Setup
+      resource: ui
+      resolver:
+        function: tracegate-resolver
+      layout: blank
   jira:workflowValidator:
     - key: tracegate-approve
       name: TraceGate evidence gate
       description: Blocks the transition unless revision-bound verification and SOP impact evidence match the active requirement revision.
-      function: spike-validator
-  # DEV-ONLY (Wave 0): remove before production deploy.
-  webtrigger:
-    - key: spike-trigger
-      function: spike-trigger-fn
+      function: tracegate-validator
+  rovo:agent:
+    - key: tracegate-reviewer
+      name: TraceGate Reviewer
+      description: Explains why a Jira change is blocked by revision-bound evidence checks and what resolves it. Read-only.
+      prompt: resource:rovo-assets;agent.md
+      conversationStarters:
+        - Why am I blocked from approving this change?
+        - What evidence do I still need for this revision?
+        - Draft a task for the missing verification
+      actions:
+        - tracegate-explain
+        - tracegate-draft
+      skills:
+        - review-change
+  rovo:skill:
+    - key: review-change
+      source:
+        dir: src/rovo/skills/review-change
+      dependencies:
+        tools:
+          - tracegate-explain
+          - tracegate-draft
+  action:
+    - key: tracegate-explain
+      name: Explain TraceGate verdict
+      function: tracegate-explain-fn
+      actionVerb: GET
+      description: Read-only. Returns the TraceGate verdict for a Jira change work item with the active requirement revision, the last verification run, the last SOP impact review and the live SOP version.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: Key of the Jira change work item, for example TGDEMO-1. Use the work item the user has open.
+    - key: tracegate-draft
+      name: Draft TraceGate remediation
+      function: tracegate-draft-fn
+      actionVerb: GET
+      description: Read-only. Returns a deterministic text draft of a follow-up task for one blocked evidence area. Creates nothing. Returns null when that area is not blocked.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: Key of the Jira change work item, for example TGDEMO-1. Use the work item the user has open.
+        area:
+          title: Evidence area
+          type: string
+          required: true
+          description: Either verification or attestation.
   function:
-    - key: spike-resolver
-      handler: server/spike.handler
-    - key: spike-validator
-      handler: server/spike.validate
-    - key: spike-trigger-fn
-      handler: server/spike.trigger
+    - key: tracegate-resolver
+      handler: server/resolvers.handler
+    - key: tracegate-validator
+      handler: server/validator.validate
+    - key: tracegate-explain-fn
+      handler: rovo/actions.explain
+    - key: tracegate-draft-fn
+      handler: rovo/actions.draftRemediation
 resources:
   - key: ui
     path: src/frontend/dist
+  - key: rovo-assets
+    path: src/rovo
 permissions:
   scopes:
     - storage:app
@@ -49,4 +106,11 @@ app:
     name: nodejs24.x
     memoryMB: 256
     architecture: arm64
+  rovo:
+    tag: tgate
+    description: Explains why a Jira change is blocked by revision-bound evidence.
+    keywords:
+      - traceability
+      - change-control
+      - evidence
   id: ari:cloud:ecosystem::app/4133af81-6261-4d8d-a703-742e0a9ef2db

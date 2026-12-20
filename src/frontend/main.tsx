@@ -18,7 +18,7 @@ function App() {
       .then((ctx) => {
         const ext = (ctx as { extension?: { type?: string } }).extension;
         const key = (ctx as { moduleKey?: string }).moduleKey;
-        setSurface(ext?.type === 'jira:adminPage' || key === 'tracegate-setup' ? 'setup' : 'panel');
+        setSurface(ext?.type === 'jira:adminPage' || ext?.type === 'jira:globalPage' || key === 'tracegate-setup' || key === 'tracegate-home' ? 'setup' : 'panel');
       })
       .catch(() => setSurface('panel'));
   }, []);

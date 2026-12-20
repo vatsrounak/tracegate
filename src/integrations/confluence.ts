@@ -4,7 +4,7 @@
  *
  * The SOP must be created asUser so `ownerId === judgeAccountId` (docs/platform-checks.md section 4).
  */
-import type { ConfluenceSnapshot, ID, Read } from '../shared/contracts';
+import type { ConfluenceSnapshot, ConfluenceSpaceOption, ID, Read } from '../shared/contracts';
 import {
   DEFAULT_DEADLINE_MS,
   isNonEmptyString,
@@ -139,4 +139,28 @@ export async function updatePage(http: HttpFn, p: UpdatePageParams, deadlineMs =
   const j = res.value.json;
   const v = isObject(j) && isObject(j.version) ? j.version.number : undefined;
   return typeof v === 'number' && Number.isSafeInteger(v) ? { ok: true, value: { version: v } } : { ok: false, cause: 'BAD_DATA' };
+}
+
+/**
+ * GET /wiki/api/v2/spaces?status=current&limit=25 (call with the asUser client). Malformed entries are
+ * skipped; a malformed envelope is BAD_DATA. An empty list is a valid result (the UI falls back to a
+ * manual space id).
+ */
+export async function listSpaces(http: HttpFn, deadlineMs = DEFAULT_DEADLINE_MS): Promise<Read<ConfluenceSpaceOption[]>> {
+  const res = await requestJson(
+    http,
+    '/wiki/api/v2/spaces?status=current&limit=25',
+    { headers: { Accept: 'application/json' } },
+    deadlineMs,
+  );
+  if (!res.ok) return res;
+  const j = res.value.json;
+  if (!isObject(j) || !Array.isArray(j.results)) return { ok: false, cause: 'BAD_DATA' };
+  const out: ConfluenceSpaceOption[] = [];
+  for (const r of j.results) {
+    if (isObject(r) && isNonEmptyString(r.id) && /^\d+$/.test(r.id) && isNonEmptyString(r.key) && isNonEmptyString(r.name)) {
+      out.push({ id: r.id, key: r.key, name: r.name });
+    }
+  }
+  return { ok: true, value: out };
 }
