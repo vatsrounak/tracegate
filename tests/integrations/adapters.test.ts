@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { actorFromResolverContext, decodeValidatorPayload, isPageOwner } from '../../src/integrations/auth';
 import { createPage, decodePage, getPageSnapshot, updatePage } from '../../src/integrations/confluence';
 import { SOP_CYPHER, SOP_QUERY, issueAri, resolveSopViaGraph, type TwgRequest } from '../../src/integrations/graph';
@@ -15,7 +15,7 @@ import {
   transitionIssue,
   writeRequirementBaseline,
 } from '../../src/integrations/jira';
-import { SOP_LINK_RELATIONSHIP, pageIdFromUrl } from '../../src/integrations/links';
+import { SOP_LINK_RELATIONSHIP, pageIdFromUrl, parseSopUrl } from '../../src/integrations/links';
 
 const res = (status: number, body: unknown = ''): HttpResponse => ({
   status,
@@ -64,7 +64,7 @@ describe('graph adapter (T08, T09)', () => {
     const r = await graph(t.request);
     expect(r).toEqual({
       ok: true,
-      value: { cloudId: 'cloud-1', issueId: '10001', pageId: '3670017', sourceId: 'rl-1', mode: 'TEAMWORK_GRAPH' },
+      value: { cloudId: 'cloud-1', issueId: '10001', pageId: '3670017', sourceId: 'rl-1', host: 'x.atlassian.net', mode: 'TEAMWORK_GRAPH' },
     });
     expect(t.calls[0]).toEqual({ queryKey: 'qk-1', queryParams: { id: 'ari:cloud:jira:cloud-1:issue/10001' }, after: null });
   });
@@ -170,7 +170,7 @@ describe('jira remote link (validator path, T08/T09)', () => {
   it('resolves the controlled link and reports the source actually used', async () => {
     expect(await run(res(200, [link(10102), link(7, 'https://x/y', 'relates to')]))).toEqual({
       ok: true,
-      value: { cloudId: 'cloud-1', issueId: '10001', pageId: '3670017', sourceId: '10102', mode: 'JIRA_REMOTE_LINK_FALLBACK' },
+      value: { cloudId: 'cloud-1', issueId: '10001', pageId: '3670017', sourceId: '10102', host: 'x.atlassian.net', mode: 'JIRA_REMOTE_LINK_FALLBACK' },
     });
   });
 
@@ -393,10 +393,24 @@ describe('workflow create body statuses', () => {
     }
     expect(statuses.map((x) => x.statusCategory)).toEqual(['IN_PROGRESS', 'DONE']);
   });
-  it('diagnostic detail is capped at 200 chars', async () => {
-    const { errorDetail } = await import('../../src/server/jira-setup');
-    expect(errorDetail(JSON.stringify({ errorMessages: ['x'.repeat(500)] }))).toHaveLength(200);
-    expect(errorDetail('not json')).toBe('');
+  it('seed error log carries only step, operation and status (no response body)', async () => {
+    const { withSeedDiagnostics } = await import('../../src/server/jira-setup');
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const secret = 'Project "Patient Zero" secret-body-text';
+      const wrapped = withSeedDiagnostics('stepProject', async () => ({
+        status: 400,
+        text: async () => JSON.stringify({ errorMessages: [secret], errors: { summary: secret } }),
+      }));
+      const out = await wrapped('/rest/api/3/issue/10001/remotelink?x=1', { method: 'POST', body: secret });
+      expect(await out.text()).toContain('secret-body-text'); // callers still see the body
+      const call = spy.mock.calls.find((c) => c[0] === 'TRACEGATE_SEED_ERROR')!;
+      const logged = JSON.parse(call[1] as string) as Record<string, unknown>;
+      expect(logged).toEqual({ step: 'stepProject', operation: 'POST /rest/api/3/issue/{id}/remotelink', status: 400 });
+      expect(JSON.stringify(spy.mock.calls)).not.toContain('secret-body-text');
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 describe('auth helpers', () => {
@@ -601,5 +615,16 @@ describe('pre-ship hardening: workflow inspection (P0-03)', () => {
       source: 'WORKFLOWS_API',
     });
     expect((await inspectWorkflowValidator(ok, { projectId: '1', issueTypeId: '2', toStatusId: '10022', extensionAri: undefined })).state).toBe('UNKNOWN');
+  });
+});
+
+describe('SOP link host binding (adapters)', () => {
+  it('returns the lower-case host of the parsed HTTPS link and rejects credentials and ports', () => {
+    expect(parseSopUrl('https://X.Atlassian.net/wiki/spaces/S/pages/3670017/SOP')).toEqual({
+      pageId: '3670017',
+      host: 'x.atlassian.net',
+    });
+    expect(parseSopUrl('https://user:pw@x.atlassian.net/wiki/spaces/S/pages/3670017/SOP')).toBeUndefined();
+    expect(parseSopUrl('https://x.atlassian.net:8443/wiki/spaces/S/pages/3670017/SOP')).toBeUndefined();
   });
 });

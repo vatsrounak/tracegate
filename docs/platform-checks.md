@@ -4,6 +4,10 @@
 > Sources: Atlassian Forge MCP (`search-forge-docs`, `forge-app-manifest-guide`, `get-api-required-scopes`, `fetch-api-operation`) plus live calls on the dev site.
 > Tenant IDs, tokens and page bodies are intentionally omitted.
 
+## Current Status
+
+**Read §9 and §11 first.** They hold the latest live results: §9 is the Rovo-enabled development site (G1–G7 on `one-atlas-h0r8q.atlassian.net`, dev v2.7.0) and §11 is the cold production site (G1–G6 on `tracegate-prod-verify.atlassian.net`, production v3.2.0). Everything between §1 and §8 is the original spike record. Statements there about pending checks, native-UI results, the negative probe as a backup, an uninstalled production app, or an unverified panel refresh are **superseded** by §9 to §11 and are kept as history. The setup **Check approval gate** button only inspects the workflow through the Jira workflows API and never transitions a Jira issue. The one open housekeeping item is the unused development variable `SPIKE_TOKEN`.
+
 ## 1. Pinned toolchain
 
 | Item | Version | Note |
@@ -41,7 +45,7 @@ App: `ari:cloud:ecosystem::app/4133af81-6261-4d8d-a703-742e0a9ef2db` in Develope
 | `POST /rest/api/3/workflows` (bulk read), `/workflows/create`, `/workflows/capabilities` | `manage:jira-configuration` |
 | `POST /rest/api/3/project` | `manage:jira-configuration` |
 | Forge KVS | `storage:app` |
-| TWG `JiraWorkItem` / `JiraWorkItemRemoteLink` / `ConfluencePage` | `read:graph:issue:jira` / `read:graph:issue-remote-link:jira` / `read:graph:page:confluence` |
+| TWG `JiraWorkItem` / `JiraWorkItemRemoteLink` / `ConfluencePage` | `read:graph:issue:jira` / `read:graph:issue-remote-link:jira` / `read:graph:page:confluence` (reference only: the shipped traversal never requests the page scope and `manifest.yml` does not declare it) |
 
 TWG scopes are per object type, including intermediate hops. A missing scope returns **success with empty rows**, not an error. Installing TWG-scoped apps requires an org admin.
 
@@ -61,7 +65,7 @@ TWG scopes are per object type, including intermediate hops. A missing scope ret
 ### Workflow rule attach & inspection
 - `GET /rest/api/3/workflows/capabilities?projectId&issueTypeId` lists our rule under `forgeRules`: `ruleKey: forge:expression-validator`, `id: ari:cloud:ecosystem::extension/<appId>/<envId>/static/tracegate-approve`. This is the same `ruleKey` for function-backed validators.
 - **Attach is automatable:** `POST /rest/api/3/workflows/create` (validated first via `/workflows/create/validation`) with transition `validators: [{ ruleKey: 'forge:expression-validator', parameters: { key: <extension ARI>, config: '{}' } }]`, then `POST /rest/api/3/workflowscheme` + `PUT /rest/api/3/workflowscheme/project`. No manual Jira UI click was needed.
-- **Inspection:** `GET /rest/api/3/workflow/rule/config?types=validator&workflowNames=...` returned the workflow with `validators: []`, so it does **not** list Forge function validators. Use `POST /rest/api/3/workflows` (`projectAndIssueTypes`) instead: it returns the transition's validators with `ruleKey` + `parameters.key` (verified). Spec R1.3 / design §5 / T18 should switch to this endpoint, with the negative probe as backup.
+- **Inspection:** `GET /rest/api/3/workflow/rule/config?types=validator&workflowNames=...` returned the workflow with `validators: []`, so it does **not** list Forge function validators. Use `POST /rest/api/3/workflows` (`projectAndIssueTypes`) instead: it returns the transition's validators with `ruleKey` + `parameters.key` (verified). Spec R1.3 / design §5 / T18 should switch to this endpoint. (Historical: a negative transition probe was once planned as a backup. The shipped **Check approval gate** uses only this read-only inspection and never transitions an issue; see Current Status.)
 - Environment ID is part of the extension ARI. Production and development need separate attachments.
 
 ### Teamwork Graph
@@ -182,4 +186,4 @@ Cold-site testing caught one real platform requirement: on a fresh site where `I
 | G4 — Confluence title-edit trap | PASS | Title-only publish moved SOP to `v8`; panel refreshed cleanly without freezing; native Approve still blocked (`BLOCKED_STALE_VERIFICATION`). |
 | G5 — Rev 4 verification, review & Approve | PASS | `DEMO-004` + Owner Impact Review (`No change needed`) switched panel to `READY TO APPROVE`; native Approve succeeded (`Approved`). Production log: `TRACEGATE_VALIDATOR_RESULT { result: true, primary: 'PASS' }`. |
 | G6 — Instant Reset & `view.refresh()` | PASS | `TRACEGATE_RESET_MS 858` ms. Without a manual browser reload, Jira's top-level status pill flipped automatically from `Approved` back to `In Review`, and both Rev 3 blockers returned at `generation 2`. |
-| G7 — Rovo Reviewer | Verified on dev (§9) | Fresh Cloud Developer Bundle orgs redirect Rovo Chat to "Get Rovo" until Rovo is activated; Rovo Reviewer (`explain` + `draftRemediation` with verbatim `Draft key`) was verified live on Rovo-enabled site `one-atlas-h0r8q.atlassian.net` (§9). |
+| G7 — Rovo Reviewer | **Unrun on `tracegate-prod-verify.atlassian.net`**; verified on dev (§9) | On `tracegate-prod-verify.atlassian.net` there was no Rovo chat control and the admin view listed no agents, so G7 was not run there. This observation is about that site only; it is not a claim about every Cloud Developer Bundle or about the exact redirect behaviour. Rovo Reviewer (`explain` + `draftRemediation` with verbatim `Draft key`) was verified on the Rovo-enabled dev site `one-atlas-h0r8q.atlassian.net`, dev v2.7.0 (§9). Read the table as **Production G1–G6 · Rovo-enabled dev G7**. |

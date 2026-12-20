@@ -80,7 +80,13 @@ export function evaluate(input: EvalInput): Evaluation {
     findings.push(unknown('link', input.link.cause, 'The linked SOP could not be resolved.'));
   } else {
     const l = input.link.value;
-    if (!isNonEmpty(l.pageId) || !isNonEmpty(l.issueId) || !isNonEmpty(l.cloudId) || !isNonEmpty(l.sourceId)) {
+    if (
+      !isNonEmpty(l.pageId) ||
+      !isNonEmpty(l.issueId) ||
+      !isNonEmpty(l.cloudId) ||
+      !isNonEmpty(l.sourceId) ||
+      !isNonEmpty(l.host)
+    ) {
       findings.push(unknown('link', 'BAD_DATA', 'SOP link is malformed.'));
     } else if (
       l.cloudId !== state?.cloudId ||
@@ -114,6 +120,14 @@ export function evaluate(input: EvalInput): Evaluation {
     page = input.page.value;
   }
 
+  // --- 5b. The link must point at this site's own Confluence, not a foreign host with the same page id ----
+  if (page && input.link.ok && isNonEmpty(input.link.value.host)) {
+    const siteHost = hostOf(page.webUrl);
+    if (!siteHost || siteHost !== input.link.value.host.toLowerCase()) {
+      findings.push(unknown('link', 'CONFLICT', 'SOP link host does not match the live Confluence site.'));
+    }
+  }
+
   // --- 6. Verification evidence -----------------------------------------------------------
   if (ledger && active) {
     const f = verificationFinding(ledger, active);
@@ -132,10 +146,18 @@ export function evaluate(input: EvalInput): Evaluation {
   };
 }
 
+/** Lower-case hostname of a plain `https://host[/...]` URL, or undefined. Pure; no URL globals. */
+function hostOf(url: string): string | undefined {
+  const m = /^https:\/\/([A-Za-z0-9.-]+)(?:[/?#]|$)/.exec(url);
+  return m?.[1]?.toLowerCase();
+}
+
 function sameRevision(a: RequirementRevision, b: RequirementRevision): boolean {
   return (
     a.requirementIssueId === b.requirementIssueId &&
     a.rev === b.rev &&
+    isNonEmpty(a.text) &&
+    a.text === b.text &&
     a.buildId === b.buildId &&
     a.testIssueId === b.testIssueId &&
     a.expectedPageId === b.expectedPageId &&

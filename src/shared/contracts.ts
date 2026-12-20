@@ -95,6 +95,8 @@ export interface SopLink {
   pageId: ID;
   /** Jira remote link id (or Teamwork Graph node id) the page id was derived from. */
   sourceId: ID;
+  /** Lower-case hostname of the HTTPS link the page id was parsed from. Must equal the live Confluence site host. */
+  host: string;
   /** The source actually used for this resolution. */
   mode: LinkMode;
 }
@@ -271,7 +273,13 @@ export interface RPC {
 
 export type RpcResult<T> =
   | { ok: true; data: T }
-  | { ok: false; error: 'DENIED' | 'CONFLICT' | 'INVALID' | 'UNAVAILABLE'; retry: boolean };
+  | {
+      ok: false;
+      error: 'DENIED' | 'CONFLICT' | 'INVALID' | 'UNAVAILABLE';
+      retry: boolean;
+      /** Optional finer-grained reason the UI can explain (never carries user data). */
+      reason?: 'PROJECT_KEY_IN_USE';
+    };
 
 export interface AgentActions {
   explain: [

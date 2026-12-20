@@ -122,13 +122,13 @@ describe('evaluate', () => {
     expect(partial.primary).toBe('UNABLE_TO_VERIFY');
     const wrongPage = evaluate(
       input({
-        link: { ok: true, value: { cloudId: 'cloud-1', issueId: 'chg-1', pageId: 'page-x', sourceId: 'rl', mode: 'TEAMWORK_GRAPH' } },
+        link: { ok: true, value: { cloudId: 'cloud-1', issueId: 'chg-1', pageId: 'page-x', sourceId: 'rl', host: 'example.atlassian.net', mode: 'TEAMWORK_GRAPH' } },
       }),
     );
     expect(wrongPage.findings.find((f) => f.area === 'link')?.cause).toBe('CONFLICT');
     const wrongIssue = evaluate(
       input({
-        link: { ok: true, value: { cloudId: 'cloud-1', issueId: 'chg-2', pageId: 'page-1', sourceId: 'rl', mode: 'TEAMWORK_GRAPH' } },
+        link: { ok: true, value: { cloudId: 'cloud-1', issueId: 'chg-2', pageId: 'page-1', sourceId: 'rl', host: 'example.atlassian.net', mode: 'TEAMWORK_GRAPH' } },
       }),
     );
     expect(wrongIssue.primary).toBe('UNABLE_TO_VERIFY');
@@ -137,7 +137,7 @@ describe('evaluate', () => {
   it('T08b: hybrid mode. Panel needs Teamwork Graph; validator accepts the Jira remote link', () => {
     const viaJira = {
       ok: true,
-      value: { cloudId: 'cloud-1', issueId: 'chg-1', pageId: 'page-1', sourceId: 'rl-1', mode: 'JIRA_REMOTE_LINK_FALLBACK' },
+      value: { cloudId: 'cloud-1', issueId: 'chg-1', pageId: 'page-1', sourceId: 'rl-1', host: 'example.atlassian.net', mode: 'JIRA_REMOTE_LINK_FALLBACK' },
     } as const;
     const panel = evaluate(input({ surface: 'PANEL', link: viaJira }));
     expect(panel.primary).toBe('UNABLE_TO_VERIFY');
@@ -156,7 +156,7 @@ describe('evaluate', () => {
     const e = evaluate(
       input({
         surface: 'VALIDATOR',
-        link: { ok: true, value: { cloudId: 'cloud-1', issueId: 'chg-1', pageId: 'page-9', sourceId: 'rl', mode: 'JIRA_REMOTE_LINK_FALLBACK' } },
+        link: { ok: true, value: { cloudId: 'cloud-1', issueId: 'chg-1', pageId: 'page-9', sourceId: 'rl', host: 'example.atlassian.net', mode: 'JIRA_REMOTE_LINK_FALLBACK' } },
       }),
     );
     expect(e).toMatchObject({ primary: 'UNABLE_TO_VERIFY', allow: false });

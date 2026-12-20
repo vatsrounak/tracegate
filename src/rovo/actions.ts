@@ -65,10 +65,25 @@ async function resolveTarget(deps: Deps, payload: unknown): Promise<Read<Target>
   return { ok: true, value: { cloudId, issueId, issueKey: key ?? '', browseBase: origin } };
 }
 
-/** Deterministic remediation draft, or null when that area is not blocked by evidence. Pure. */
-export function draftFor(ev: EvalResult, panel: PanelModel, area: Area): Draft | null {
+/**
+ * Deterministic remediation draft, or null when that area is not blocked by evidence. When a source the
+ * area depends on could not be read, the area cannot be assessed and an unavailable result is returned, so
+ * an unreadable source is never mistaken for "no task needed". Verification depends on the Jira
+ * requirement read (`setup` findings); the SOP impact review also depends on the SOP link and page
+ * (`link` findings). Pure.
+ */
+export function draftFor(ev: EvalResult, panel: PanelModel, area: Area): Draft | null | { available: false; message: string } {
   const changeId = ev.doc?.scenario.resources.changeId;
   const req = panel.requirement;
+  if (ev.managed) {
+    const needs: readonly string[] = area === 'verification' ? ['setup'] : ['setup', 'link'];
+    if (panel.evaluation.findings.some((f) => f.code === 'UNABLE_TO_VERIFY' && needs.includes(f.area))) {
+      return {
+        available: false,
+        message: `TraceGate could not read the evidence needed to assess ${area === 'verification' ? 'verification' : 'the SOP impact review'} with your permissions, so no task can be drafted.`,
+      };
+    }
+  }
   if (!ev.managed || !changeId || !req) return null;
   const blockers = panel.evaluation.findings.filter((f) => f.area === area && f.code !== 'UNABLE_TO_VERIFY');
   if (blockers.length === 0) return null;

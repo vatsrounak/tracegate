@@ -8,13 +8,22 @@ export const SOP_LINK_RELATIONSHIP = 'TraceGate SOP';
  * non-HTTPS, malformed or non-page URLs return undefined.
  */
 export function pageIdFromUrl(url: string): string | undefined {
+  return parseSopUrl(url)?.pageId;
+}
+
+/**
+ * Like `pageIdFromUrl`, but also returns the lower-case hostname so callers can bind the link to the
+ * site's own Confluence host. URLs with embedded credentials or a non-default port are rejected.
+ */
+export function parseSopUrl(url: string): { pageId: string; host: string } | undefined {
   let u: URL;
   try {
     u = new URL(url);
   } catch {
     return undefined;
   }
-  if (u.protocol !== 'https:' || !u.hostname) return undefined;
+  if (u.protocol !== 'https:' || !u.hostname || u.username || u.password || u.port) return undefined;
   const m = /\/pages\/(\d+)(?:[/?#]|$)/.exec(u.pathname) ?? /^\d+$/.exec(u.searchParams.get('pageId') ?? '');
-  return m ? (m[1] ?? m[0]) : undefined;
+  const pageId = m ? (m[1] ?? m[0]) : undefined;
+  return pageId ? { pageId, host: u.hostname.toLowerCase() } : undefined;
 }

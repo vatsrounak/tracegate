@@ -196,17 +196,36 @@ export function buildPanel(r: EvalResult, actorId?: ID): PanelModel {
   // Only show the page when it is the expected controlled SOP.
   const page = input.page.ok && active && input.page.value.pageId === active.expectedPageId ? input.page.value : undefined;
   const ready = state.phase === 'READY' && !!ledger;
+  // Metadata is shown only while the live source object behind it was readable by this caller. When the
+  // Jira requirement read failed or was denied, the stored requirement, test run and review are withheld;
+  // when the SOP could not be read, the stored SOP review is withheld too. The verdict stays generic.
+  const jiraReadable = input.jiraBaseline.ok;
+  // Blocker findings are worded from stored revisions, builds and SOP versions, so each is withheld only
+  // when the source it depends on was unreadable: verification findings need the Jira baseline, attestation
+  // (SOP review) findings need the Jira baseline and the live SOP page. UNABLE_TO_VERIFY is always shown.
+  const shown: Evaluation = {
+    ...evaluation,
+    findings: evaluation.findings.filter((f) => {
+      if (f.code === 'UNABLE_TO_VERIFY') return true;
+      if (!jiraReadable) return false;
+      if (f.area === 'attestation') return !!page;
+      return true;
+    }),
+  };
+  const showRequirement = !!active && jiraReadable;
+  const lastRun = showRequirement && ledger ? latestRun(ledger, active) : undefined;
+  const lastReview = showRequirement && !!page && ledger ? latestAttestation(ledger, active) : undefined;
   return {
     phase: state.phase,
     generation: state.generation,
     ledgerSeq: ledger?.seq ?? state.seq,
     linkMode: state.linkMode,
-    ...(active ? { requirement: active } : {}),
+    ...(showRequirement ? { requirement: active } : {}),
     ...(page ? { page } : {}),
     graph: input.link,
-    ...(ledger && active && latestRun(ledger, active) ? { lastTest: latestRun(ledger, active)! } : {}),
-    ...(ledger && active && latestAttestation(ledger, active) ? { lastReview: latestAttestation(ledger, active)! } : {}),
-    evaluation,
+    ...(lastRun ? { lastTest: lastRun } : {}),
+    ...(lastReview ? { lastReview } : {}),
+    evaluation: shown,
     canVerify: ready,
     canAttest: ready && !!page && !!actorId && actorId === page.ownerId,
     // Same rule the server enforces in `resetScenario`: only the seed owner (who owns the SOP).

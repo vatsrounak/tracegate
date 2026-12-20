@@ -27,7 +27,7 @@ import {
   safeId,
   type HttpFn,
 } from './http';
-import { SOP_LINK_RELATIONSHIP, pageIdFromUrl } from './links';
+import { SOP_LINK_RELATIONSHIP, parseSopUrl } from './links';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json' };
 export const FORGE_VALIDATOR_RULE_KEY = 'forge:expression-validator';
@@ -76,11 +76,18 @@ export async function resolveSopViaRemoteLink(deps: RemoteLinkDeps): Promise<Gra
   if (controlled.size === 0) return { ok: false, cause: 'MISSING' };
   if (controlled.size > 1) return { ok: false, cause: 'AMBIGUOUS' };
   const [sourceId, url] = [...controlled.entries()][0]!;
-  const pageId = pageIdFromUrl(url);
-  if (!pageId) return { ok: false, cause: 'BAD_DATA' };
+  const parsed = parseSopUrl(url);
+  if (!parsed) return { ok: false, cause: 'BAD_DATA' };
   return {
     ok: true,
-    value: { cloudId: deps.cloudId, issueId: deps.issueId, pageId, sourceId, mode: 'JIRA_REMOTE_LINK_FALLBACK' },
+    value: {
+      cloudId: deps.cloudId,
+      issueId: deps.issueId,
+      pageId: parsed.pageId,
+      sourceId,
+      host: parsed.host,
+      mode: 'JIRA_REMOTE_LINK_FALLBACK',
+    },
   };
 }
 

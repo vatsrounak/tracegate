@@ -40,7 +40,7 @@ export function Setup() {
       setModel(r.data);
       setError(null);
     } else {
-      setError(errorText[r.error] ?? errorText.UNAVAILABLE!);
+      setError((r.reason && errorText[r.reason]) || errorText[r.error] || errorText.UNAVAILABLE!);
     }
   }, []);
 
@@ -213,7 +213,8 @@ export function Setup() {
             </>
           )}
           <label className="field" htmlFor="project">
-            Jira project key (optional, a company-managed project is created when empty)
+            Jira project key (optional, defaults to TGDEMO). Use a key that is not already used on this site; a new
+            company-managed project is created.
           </label>
           <input
             id="project"
@@ -221,7 +222,7 @@ export function Setup() {
             onChange={(e) => setProjectKey(e.target.value)}
             maxLength={10}
             autoComplete="off"
-            placeholder="TG"
+            placeholder="TGDEMO"
           />
           <div>
             <button type="submit" className="btn btn-primary" disabled={!spaceId.trim() || busy !== null}>

@@ -74,7 +74,7 @@ export const input = (over: Partial<EvalInput> = {}): EvalInput => ({
   ledger: { ok: true, value: baseline() },
   link: {
     ok: true,
-    value: { cloudId: 'cloud-1', issueId: 'chg-1', pageId: 'page-1', sourceId: 'rl-1', mode: 'TEAMWORK_GRAPH' },
+    value: { cloudId: 'cloud-1', issueId: 'chg-1', pageId: 'page-1', sourceId: 'rl-1', host: 'example.atlassian.net', mode: 'TEAMWORK_GRAPH' },
   },
   page: { ok: true, value: page() },
   jiraBaseline: { ok: true, value: rev4 },

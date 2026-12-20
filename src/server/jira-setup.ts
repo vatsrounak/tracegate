@@ -12,21 +12,11 @@ import type { ID, Read } from '../shared/contracts';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json' };
 const KEY_RE = /^[A-Z][A-Z0-9]{1,9}$/;
-const DETAIL_MAX = 200;
-/** At most 200 chars of Jira's `errorMessages` / `errors` values. Never includes request data or headers. */
-export function errorDetail(text: string): string {
-  try {
-    const j: unknown = JSON.parse(text);
-    if (!isObject(j)) return '';
-    const parts: string[] = [];
-    if (Array.isArray(j.errorMessages)) for (const m of j.errorMessages) if (typeof m === 'string') parts.push(m);
-    if (isObject(j.errors)) for (const [k, v] of Object.entries(j.errors)) if (typeof v === 'string') parts.push(`${k}: ${v}`);
-    return parts.join('; ').slice(0, DETAIL_MAX);
-  } catch {
-    return '';
-  }
-}
-/** Wrap an HttpFn so every non-2xx response logs `TRACEGATE_SEED_ERROR { step, op, status, detail }`. */
+
+/**
+ * Wrap an HttpFn so every non-2xx response logs `TRACEGATE_SEED_ERROR { step, operation, status }`.
+ * Response bodies, request data and headers are never logged: Jira error text can echo user content.
+ */
 export function withSeedDiagnostics(step: string, http: HttpFn): HttpFn {
   return async (path, init) => {
     const res = await http(path, init);
@@ -37,8 +27,8 @@ export function withSeedDiagnostics(step: string, http: HttpFn): HttpFn {
     } catch {
       /* ignore */
     }
-    const op = `${init?.method ?? 'GET'} ${path.split('?')[0]?.replace(/\/\d+(?=\/|$)/g, '/{id}')}`;
-    console.log('TRACEGATE_SEED_ERROR', JSON.stringify({ step, op, status: res.status, detail: errorDetail(text) }));
+    const operation = `${init?.method ?? 'GET'} ${path.split('?')[0]?.replace(/\/\d{2,}(?=\/|$)/g, '/{id}')}`;
+    console.log('TRACEGATE_SEED_ERROR', JSON.stringify({ step, operation, status: res.status }));
     return { status: res.status, text: async () => text };
   };
 }
@@ -332,12 +322,19 @@ export async function fetchValidatorAri(
   if (!res.ok) return res;
   const j = res.value.json;
   const rules: unknown[] = isObject(j) && Array.isArray(j.forgeRules) ? j.forgeRules : [];
-  const hit = rules.find(
-    (r) =>
+  const hits = new Set<string>();
+  for (const r of rules) {
+    if (
       isObject(r) &&
       typeof r.id === 'string' &&
       r.id.startsWith('ari:cloud:ecosystem::extension/') &&
-      r.id.endsWith(`/static/${p.moduleKey}`),
-  );
-  return isObject(hit) && typeof hit.id === 'string' ? { ok: true, value: hit.id } : { ok: false, cause: 'MISSING' };
+      r.id.endsWith(`/static/${p.moduleKey}`)
+    ) {
+      hits.add(r.id);
+    }
+  }
+  // Several environments or apps can list the same module key. Never guess between them.
+  if (hits.size > 1) return { ok: false, cause: 'AMBIGUOUS' };
+  const only = [...hits][0];
+  return only ? { ok: true, value: only } : { ok: false, cause: 'MISSING' };
 }

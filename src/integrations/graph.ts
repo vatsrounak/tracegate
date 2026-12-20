@@ -25,7 +25,7 @@ import {
   withDeadline,
   type HttpResponse,
 } from './http';
-import { SOP_LINK_RELATIONSHIP, pageIdFromUrl } from './links';
+import { SOP_LINK_RELATIONSHIP, parseSopUrl } from './links';
 
 export type TwgRequest = (query: string, variables: unknown) => Promise<HttpResponse>;
 
@@ -210,10 +210,17 @@ export async function resolveSopViaGraph(deps: GraphDeps): Promise<GraphResoluti
   if (controlled.length === 0) return { ok: false, cause: 'MISSING' };
   if (controlled.length > 1) return { ok: false, cause: 'AMBIGUOUS' };
   const [sourceId, link] = controlled[0]!;
-  const pageId = pageIdFromUrl(link.webUrl);
-  if (!pageId) return { ok: false, cause: 'BAD_DATA' };
+  const parsed = parseSopUrl(link.webUrl);
+  if (!parsed) return { ok: false, cause: 'BAD_DATA' };
   return {
     ok: true,
-    value: { cloudId: deps.cloudId, issueId: deps.issueId, pageId, sourceId, mode: 'TEAMWORK_GRAPH' },
+    value: {
+      cloudId: deps.cloudId,
+      issueId: deps.issueId,
+      pageId: parsed.pageId,
+      sourceId,
+      host: parsed.host,
+      mode: 'TEAMWORK_GRAPH',
+    },
   };
 }

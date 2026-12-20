@@ -64,6 +64,32 @@ describe('P0-04 requirement baseline text', () => {
   });
 });
 
+describe('red-team v2 evidence identity (pure evaluator)', () => {
+  const link = (host: string) =>
+    ({ ok: true, value: { cloudId: 'cloud-1', issueId: 'chg-1', pageId: 'page-1', sourceId: 'rl-1', host, mode: 'TEAMWORK_GRAPH' } }) as const;
+
+  it('requires the link host to equal the live Confluence host', () => {
+    expect(evaluate(input({ link: link('example.atlassian.net') })).findings.map((f) => f.code)).not.toContain('UNABLE_TO_VERIFY');
+    const foreign = evaluate(input({ link: link('evil.example.com') }));
+    expect(foreign).toMatchObject({ allow: false, primary: 'UNABLE_TO_VERIFY' });
+    expect(foreign.findings.some((f) => f.cause === 'CONFLICT')).toBe(true);
+  });
+
+  it('a missing link host or an unparseable live page URL fails closed', () => {
+    expect(evaluate(input({ link: link('') }))).toMatchObject({ allow: false, primary: 'UNABLE_TO_VERIFY' });
+    const base = input();
+    if (!base.page.ok) throw new Error('fixture');
+    const noHost = evaluate(input({ page: { ok: true, value: { ...base.page.value, webUrl: '/spaces/S/pages/page-1' } } }));
+    expect(noHost).toMatchObject({ allow: false, primary: 'UNABLE_TO_VERIFY' });
+  });
+
+  it('a different requirement text under the same revision label is a conflict', () => {
+    const e = evaluate(input({ jiraBaseline: { ok: true, value: { ...rev4, text: 'A silently edited requirement.' } } }));
+    expect(e).toMatchObject({ allow: false, primary: 'UNABLE_TO_VERIFY' });
+    expect(e.findings.some((f) => f.cause === 'CONFLICT')).toBe(true);
+  });
+});
+
 describe('P0-04 duplicate evidence sequence numbers', () => {
   it('a unique, well-ordered ledger still decodes and passes', () => {
     const ok = withEvidence([run({ seq: 3 })], [att({ seq: 4 })]);

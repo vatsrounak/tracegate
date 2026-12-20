@@ -205,17 +205,17 @@ describe('T14 interrupted seed is resumed without duplicates', () => {
     expect(counts(world)).toEqual(finalCounts);
   });
 
-  it('a team-managed project is refused (validators only run on company-managed projects)', async () => {
+  it('an existing project TraceGate does not own is refused before any state is saved', async () => {
     const world = new World();
     world.projects.set('TGDEMO', { id: '5', key: 'TGDEMO', style: 'next-gen' });
-    const rpc = createRpc(makeDeps(world));
-    const m = data(await rpc.seed(actorFor(world), { requestId: 'seed-1', spaceId: '100' }));
-    expect(m.phase).toBe('SEEDING');
-    expect(m.instructions).toContain('Last problem');
+    const deps = makeDeps(world);
+    const rpc = createRpc(deps);
+    const r = await rpc.seed(actorFor(world), { requestId: 'seed-1', spaceId: '100' });
+    expect(r).toMatchObject({ ok: false, error: 'INVALID', reason: 'PROJECT_KEY_IN_USE' });
     expect(world.issues).toHaveLength(0);
+    expect(deps.store.raw(world.cloudId)).toBeUndefined();
   });
 });
-
 describe('solo judge: one account verifies, attests and approves', () => {
   it('title edit still blocks; Rev 4 run + owner attestation unblocks; native approve succeeds', async () => {
     const c = await setup();
