@@ -1,0 +1,22 @@
+query TraceGate_issueRemoteLinks($queryKey: String!, $queryParams: CypherRequestParams, $after: String) {
+  customQuery(queryKey: $queryKey, queryParams: $queryParams, first: 25, after: $after) {
+    edges {
+      node {
+        columns {
+          key
+          value {
+            __typename
+            ... on CypherQueryResultNode {
+              id
+              data {
+                __typename
+                ... on JiraWorkItemRemoteLink { id title webUrl relationship }
+              }
+            }
+          }
+        }
+      }
+    }
+    pageInfo { hasNextPage endCursor }
+  }
+}

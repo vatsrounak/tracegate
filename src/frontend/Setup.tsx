@@ -1,0 +1,222 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { RpcResult, SetupModel } from '../shared/contracts';
+import { call, errorText, newRequestId } from './rpc';
+import { Badge, linkModeLabel, type Tone } from './shared';
+
+const workflowText: Record<SetupModel['workflow'], { label: string; tone: Tone }> = {
+  CONFIGURED: { label: 'VALIDATOR ATTACHED', tone: 'ok' },
+  PROBE_CONFIRMED: { label: 'BLOCK CONFIRMED BY PROBE', tone: 'ok' },
+  MISSING: { label: 'VALIDATOR NOT ATTACHED', tone: 'bad' },
+  UNKNOWN: { label: 'NOT CHECKED YET', tone: 'warn' },
+};
+
+const sourceText: Record<NonNullable<SetupModel['workflowSource']>, string> = {
+  WORKFLOWS_API: 'checked through the Jira workflows API',
+  NEGATIVE_PROBE: 'checked by attempting Approve on the seeded change',
+};
+
+const phaseText: Record<SetupModel['phase'], string> = {
+  EMPTY: 'Not set up',
+  SEEDING: 'Setting up',
+  READY: 'Ready',
+  RESETTING: 'Resetting',
+  RECOVERY: 'Needs recovery',
+};
+
+export function Setup() {
+  const [model, setModel] = useState<SetupModel | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<null | 'seed' | 'resume' | 'check' | 'load'>(null);
+  const [spaceId, setSpaceId] = useState('');
+  const [projectKey, setProjectKey] = useState('');
+  const ticket = useRef(0);
+  // One request id per seed attempt, so a double click is de-duplicated by the server.
+  const seedId = useRef<string | null>(null);
+
+  const take = useCallback((n: number, r: RpcResult<SetupModel>) => {
+    if (n !== ticket.current) return;
+    if (r.ok) {
+      setModel(r.data);
+      setError(null);
+    } else {
+      setError(errorText[r.error] ?? errorText.UNAVAILABLE!);
+    }
+  }, []);
+
+  const load = useCallback(async () => {
+    const n = ++ticket.current;
+    setBusy('load');
+    take(n, await call('getSetup', {}));
+    if (n === ticket.current) setBusy(null);
+  }, [take]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const seed = async () => {
+    if (!spaceId.trim()) return;
+    seedId.current ??= newRequestId();
+    const n = ++ticket.current;
+    setBusy('seed');
+    const key = projectKey.trim().toUpperCase();
+    const r = await call('seed', {
+      requestId: seedId.current,
+      spaceId: spaceId.trim(),
+      ...(key ? { projectKey: key } : {}),
+    });
+    take(n, r);
+    if (r.ok) seedId.current = null;
+    setBusy(null);
+  };
+
+  const resume = async () => {
+    const n = ++ticket.current;
+    setBusy('resume');
+    take(n, await call('resume', { requestId: newRequestId() }));
+    setBusy(null);
+  };
+
+  const check = async () => {
+    const n = ++ticket.current;
+    setBusy('check');
+    take(n, await call('checkSetup', {}));
+    setBusy(null);
+  };
+
+  if (!model) {
+    return (
+      <main className="panel setup" aria-busy={busy === 'load'}>
+        <h2 className="setup-title">TraceGate Setup</h2>
+        {error ? (
+          <p className="notice notice-bad" role="alert">
+            {error}{' '}
+            <button type="button" className="btn" onClick={() => void load()}>
+              Retry
+            </button>
+          </p>
+        ) : (
+          <p className="muted">Loading…</p>
+        )}
+      </main>
+    );
+  }
+
+  const wf = workflowText[model.workflow];
+  const needsWorkflow = model.workflow === 'MISSING' || model.workflow === 'UNKNOWN';
+  const canSeed = model.phase === 'EMPTY';
+  const canResume = model.phase === 'SEEDING' || model.phase === 'RECOVERY';
+
+  return (
+    <main className="panel setup" aria-busy={busy !== null}>
+      <h2 className="setup-title">TraceGate Setup</h2>
+      <p className="muted">
+        Seeds one demo change (Requirement Rev 4, test history at Rev 3, and a Confluence SOP you own) and confirms the
+        approval gate is attached. One Atlassian account is enough.
+      </p>
+
+      {error && (
+        <p className="notice notice-bad" role="alert">
+          {error}
+        </p>
+      )}
+
+      <section className="row row-single" aria-labelledby="setup-status">
+        <h3 id="setup-status" className="row-title">Status</h3>
+        <dl className="facts">
+          <dt>Scenario</dt>
+          <dd>
+            <Badge tone={model.phase === 'READY' ? 'ok' : model.phase === 'EMPTY' ? 'neutral' : 'warn'}>
+              {phaseText[model.phase].toUpperCase()}
+            </Badge>{' '}
+            <span className="muted small">step: {model.step}</span>
+          </dd>
+          <dt>SOP link</dt>
+          <dd>{linkModeLabel[model.linkMode]}</dd>
+          <dt>Approval gate</dt>
+          <dd>
+            <Badge tone={wf.tone}>{wf.label}</Badge>
+            {model.workflowSource && <span className="muted small"> {sourceText[model.workflowSource]}</span>}
+          </dd>
+          {model.changeUrl && (
+            <>
+              <dt>Change issue</dt>
+              <dd>
+                <a href={model.changeUrl} target="_blank" rel="noreferrer">
+                  Open the demo change
+                </a>
+              </dd>
+            </>
+          )}
+        </dl>
+        <p className="small">{model.instructions}</p>
+      </section>
+
+      {canSeed && (
+        <form
+          className="row row-single form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void seed();
+          }}
+        >
+          <h3 className="row-title">Seed the demo</h3>
+          <label className="field" htmlFor="space">
+            Confluence space ID (a space you can write to)
+          </label>
+          <input id="space" value={spaceId} onChange={(e) => setSpaceId(e.target.value)} inputMode="numeric" autoComplete="off" />
+          <label className="field" htmlFor="project">
+            Jira project key (optional, a company-managed project is created when empty)
+          </label>
+          <input
+            id="project"
+            value={projectKey}
+            onChange={(e) => setProjectKey(e.target.value)}
+            maxLength={10}
+            autoComplete="off"
+            placeholder="TG"
+          />
+          <div>
+            <button type="submit" className="btn btn-primary" disabled={!spaceId.trim() || busy !== null}>
+              {busy === 'seed' ? 'Seeding…' : 'Seed demo'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {canResume && (
+        <section className="row row-single">
+          <h3 className="row-title">Setup did not finish</h3>
+          <p className="small">Resume continues from the last completed step and never creates duplicates.</p>
+          <div>
+            <button type="button" className="btn btn-primary" onClick={() => void resume()} disabled={busy !== null}>
+              {busy === 'resume' ? 'Resuming…' : 'Resume setup'}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {needsWorkflow && model.phase !== 'EMPTY' && (
+        <section className="row row-single" aria-labelledby="attach">
+          <h3 id="attach" className="row-title">Attach the approval gate (about one minute)</h3>
+          <ol className="steps small">
+            <li>Open the project's workflow in Jira settings and switch to the draft editor.</li>
+            <li>
+              Select the <strong>In Review → Approved</strong> transition, open <strong>Validators</strong>, and add{' '}
+              <strong>TraceGate evidence gate</strong>.
+            </li>
+            <li>Publish the workflow, then press Check approval gate below.</li>
+          </ol>
+        </section>
+      )}
+
+      {model.phase !== 'EMPTY' && (
+        <div>
+          <button type="button" className="btn" onClick={() => void check()} disabled={busy !== null}>
+            {busy === 'check' ? 'Checking…' : 'Check approval gate'}
+          </button>
+        </div>
+      )}
+    </main>
+  );
+}
