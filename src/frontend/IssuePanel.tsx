@@ -7,6 +7,7 @@ import type {
   PanelModel,
   RpcResult,
 } from '../shared/contracts';
+import { view } from '@forge/bridge';
 import { call, errorText, newRequestId } from './rpc';
 import { Badge, causeLabel, formatClock, formatInstant, linkModeLabel, type Tone } from './shared';
 
@@ -162,6 +163,14 @@ export function IssuePanel() {
         pendingId.current = null;
         apply(n, r);
         setNotice({ tone: 'ok', text: success });
+        if (kind === 'reset') {
+          // Best-effort: refresh Jira's top-level status pill (Approved -> In Review).
+          try {
+            await view.refresh();
+          } catch {
+            /* ignore: the panel itself is already up to date */
+          }
+        }
       } else {
         if (r.error === 'CONFLICT' || r.error === 'DENIED' || r.error === 'INVALID') pendingId.current = null;
         setNotice({ tone: 'bad', text: errorText[r.error] ?? errorText.UNAVAILABLE! });

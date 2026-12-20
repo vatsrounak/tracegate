@@ -104,3 +104,66 @@ TWG scopes are per object type, including intermediate hops. A missing scope ret
 ## 7. Dev-site resources created by the spike (for cleanup)
 
 Developer Space `tracegate`, app `tracegate` (envs: development/staging/production), Jira project `TGS` (id 10201), workflow `TraceGate Spike Workflow (TGS)`, workflow scheme 10202, issue `TGS-1`, remote link 10102, Confluence page 3670017 (personal space), webtrigger `spike-trigger` (dev only), encrypted env var `SPIKE_TOKEN` (development).
+
+## 8. Wave 2 verification (2026-12-20)
+
+Sources: Atlassian Forge MCP (`search-forge-docs`, `get-api-required-scopes`, `fetch-api-operation`), the Rovo module reference pages, `forge lint` (clean) and `forge deploy -e development` (app version 2.2.0).
+
+### Rovo manifest schema (verified, deployed)
+
+- `app.rovo` (required once a manifest defines `rovo:skill` or `rovo:mcp`; enforced from 2027-01-05): `tag` (<= 8 chars), `description` (<= 100 chars), `keywords` (string list, combined length <= 50 chars). Ours: tag `tgate`, keywords `traceability`, `change-control`, `evidence`.
+- `rovo:agent`: `key`, `name` (<= 30 chars), `prompt` (inline string or `resource:<resourceKey>;<relative path>`, Forge CLI >= 10.6), optional `description`, `conversationStarters[]`, `actions[]` (action keys), `skills[]` (skill keys), `followUpPrompt`, `icon`. We use `prompt: resource:rovo-assets;agent.md` with the resource `rovo-assets` pointing at the directory `src/rovo`.
+- `rovo:skill` (Preview): `key`, `source.dir` (directory containing `SKILL.md`, name must equal the directory name, <= 55 chars, lowercase letters, digits, single hyphens), optional `dependencies.tools[]` (action keys of the same app; `SKILL.md` `allowed-tools` must list them). Executable scripts in the skill directory are not supported. The skill name is prefixed with `app.rovo.tag` at runtime (`tgate-review-change`).
+- `action`: `key`, `name`, `function`, `actionVerb` (`GET | CREATE | UPDATE | DELETE | TRIGGER`), `description`, `inputs.<name>.{title,type,required,description}`. Input values are model-filled, so authorization never relies on them; the work item and cloud id come from `payload.context` (`context.cloudId`, `context.jira.{issueId,issueKey,url}`). Automation-triggered agents do not invoke non-GET verbs; both TraceGate actions are `GET`.
+- Manifest result: 2 actions (both `GET`), 1 skill, 1 agent, no write/approve/attest action exposed to Rovo. No new scopes were needed, so the existing installations stayed `Up-to-date` (no `--upgrade` required).
+
+### Scopes for the new Wave 2 calls (all already declared)
+
+| Call | Scope |
+| :--- | :--- |
+| `GET /rest/api/3/issuetype/project`, `GET /rest/api/3/project/{key}`, `POST /rest/api/3/search/jql` | `read:jira-work` |
+| `PUT /rest/api/3/issue/{id}/properties/{key}` | `write:jira-work` |
+| `GET /rest/api/3/statuses/search`, `GET /rest/api/3/workflows/search`, `POST /rest/api/3/workflowscheme`, `PUT /rest/api/3/workflowscheme/project` | `manage:jira-configuration` |
+| `GET /wiki/api/v2/spaces`, `GET /wiki/api/v2/pages` | `read:space:confluence`, `read:page:confluence` |
+
+`PUT /rest/api/3/workflowscheme/project` only works while the project has no issues, and only for company-managed (classic) projects. The seeder therefore creates the workflow scheme before any issue, and refuses team-managed projects (validators do not run there).
+
+### Runtime facts used by the server
+
+- `getAppContext()` (`@forge/api`) gives `appAri.appId` and `environmentAri.environmentId`, from which the seeder builds the validator extension ARI `ari:cloud:ecosystem::extension/<appId>/<envId>/static/tracegate-approve` at runtime, so the same code attaches the right validator in development, staging and production.
+- UI resolvers stop at 25 s. The seeder works against a 17 s budget per invocation, persists after every step and returns `SEEDING`; Setup then calls `resume` automatically.
+- KVS plain keys have no compare-and-set (conditions apply to entities only). The store uses `keyPolicy: FAIL_IF_EXISTS` for the first write and a read-then-write fence on `(generation, seq, phase, step)` for later writes. This narrows but does not eliminate a double-writer window; the pure lifecycle (`generation`, `expectedSeq`, `requestId`) and the validator's post-evaluation re-read cover the rest.
+
+### linkMode at seed time
+
+A new scenario is `TEAMWORK_GRAPH` only when the environment variable `TWG_QUERY_KEY` (persisted query key) is set; otherwise it is stored as `JIRA_REMOTE_LINK_FALLBACK` and Setup says so. The persisted query is still pending a human contributor (section 6), so the development site currently seeds in fallback mode and the Graph bonus claim stays unproven.
+
+### Wave 2 status
+
+- Deployed to development (`2.2.0`), `Up-to-date` in Jira and Confluence on the demo site.
+- Throwaway `src/server/spike.ts` and the `spike-trigger` webtrigger module are removed. The development variable `SPIKE_TOKEN` is now unused and should be deleted (`forge variables unset SPIKE_TOKEN -e development`) before any production deploy.
+- Not yet verified live (Task 2.3): the full judge loop on the site, the validator reading the judge-owned page as the app user (the invoking-user fallback exists if the app user cannot see it), reset latency on Atlassian, and Rovo answers in chat.
+
+## 9. Wave 2.3 live verification (2026-12-20, development, app v2.7.0)
+
+Source: `tmp/live-verification-report.md`. Site `one-atlas-h0r8q.atlassian.net`, change TGDEMO-1 (Rev 4 / DEMO-004), SOP page v9 to v11. The requested target was v2.6.0; the deploy reported 2.7.0, so these results describe 2.7.0. Keys, tokens and page bodies are omitted.
+
+| Gate | Result | Evidence |
+| :--- | :--- | :--- |
+| Teamwork Graph activation | PASS | After reset the footer read `SOP linked via Teamwork Graph · generation 3`; a later reset kept it active at generation 4. No `UNABLE TO VERIFY` state. |
+| Initial stale-evidence block | PASS | Native Approve rejected with the TraceGate evidence message; issue stayed `In Review`. Validator logged `primary: BLOCKED_STALE_VERIFICATION`. |
+| Confluence title-edit trap | PASS | Title-only edit moved the SOP v9 to v10. Jira showed the new title and version, both Rev 3 blockers remained, and a second native Approve was blocked (`BLOCKED_STALE_VERIFICATION`). |
+| Rev 4 resolution and approval | PASS | Rev 4 / DEMO-004 verification passed, owner impact review ("No change needed", rationale recorded) made the panel `READY TO APPROVE`, native Approve succeeded. Validator logged `{ result: true, primary: 'PASS' }`. |
+| Reset | PARTIAL | `TRACEGATE_RESET_MS` 994 ms and 650 ms (both under the 2 s target). Same issue and SOP reused, SOP v10 to v11, both stale blockers restored, Teamwork Graph generation 4. Jira's top-level status pill still showed `Approved` until reload. Fixed in section 10 (not yet re-verified live). |
+| Rovo Reviewer | PASS | `explain` returned the live Rev 4 stale-evidence explanation (verdict `BLOCKED_STALE_VERIFICATION`, SOP v11 versus review at v10). `draftRemediation` returned a verification-task draft with the verbatim draft key `<changeId>/4/4/verification`. No Jira issue was created. |
+| Setup / approval-gate check (G2) | NOT RUN in the final pass | Covered earlier by the seed flow; re-run on a second site in Task 3.1. |
+
+Unit tests at this point: `156/156` (Vitest). Validator events were read with `forge logs -e development`.
+
+## 10. Wave 3 production deploy (2026-12-20)
+
+- UI fix: after a successful `reset`, `IssuePanel.tsx` calls `view.refresh()` from `@forge/bridge` (best-effort, `try/catch`) so Jira's status pill reloads. Verified by build and typecheck only; live confirmation is pending.
+- `npm test` 156/156, `npx tsc --noEmit` clean, `npm run build` OK, `forge lint` no issues.
+- `TWG_QUERY_KEY` copied to the `production` environment (value not logged; 36 characters). The production variable list shows the key.
+- `forge deploy -e production` succeeded (app version 2.0.0 in production; major versions are per environment). No production installation exists yet. Production needs the persisted Teamwork Graph query to be owned by this app ID (same app, so the key applies); verify on the second site.
+- Still open: Forge Sharing link, cold install on a second site, validator attach on production (the seeder builds the production extension ARI at runtime), and the unused development variable `SPIKE_TOKEN`.
