@@ -3,9 +3,12 @@
  * as the issue panel and the workflow validator, using the invoking user's permissions (asUser reads).
  * No action here records a verification run, submits an attestation, or transitions an issue.
  *
- * Trust: the work item comes from the platform-supplied `context.jira` when present. The model-filled
- * `issueKey` input is only used as a fallback and is resolved through the user's own Jira permissions.
- * No Forge LLM is called; everything is deterministic.
+ * Target precedence (one rule for both actions):
+ *   1. If the user explicitly supplies a well-formed `issueKey` that differs from the open work item in
+ *      `context.jira`, that key is resolved through `deps.jiraUser` (the user's own Jira permissions).
+ *   2. Otherwise the platform-supplied `context.jira` work item is used.
+ *   3. With neither, the action reports the work item as unavailable.
+ * A malformed `issueKey` is ignored. No Forge LLM is called; everything is deterministic.
  */
 import { requestJson, isNonEmptyString, isObject, safeId } from '../integrations/http';
 import type { AgentActions, Draft, ID, PanelModel, Read } from '../shared/contracts';
@@ -38,10 +41,18 @@ async function resolveTarget(deps: Deps, payload: unknown): Promise<Read<Target>
   const cloudId = text(ctx.cloudId);
   if (!cloudId || !safeId(cloudId)) return { ok: false, cause: 'ACCESS' };
 
-  const ctxKey = text(jira.issueKey);
-  const inputKey = text(p.issueKey)?.toUpperCase();
-  const key = ctxKey && KEY_RE.test(ctxKey) ? ctxKey : inputKey && KEY_RE.test(inputKey) ? inputKey : undefined;
-  let issueId = text(jira.issueId);
+  const rawCtxKey = text(jira.issueKey)?.toUpperCase();
+  const ctxKey = rawCtxKey && KEY_RE.test(rawCtxKey) ? rawCtxKey : undefined;
+  const ctxId = text(jira.issueId);
+  const rawInput = text(p.issueKey)?.toUpperCase();
+  const inputKey = rawInput && KEY_RE.test(rawInput) ? rawInput : undefined;
+  const url = text(jira.url);
+  const origin = url && /^https:\/\/[^/]+/.test(url) ? /^https:\/\/[^/]+/.exec(url)![0] : '';
+
+  // Explicit, valid, different key: resolve it with the user's own permissions.
+  const explicit = inputKey !== undefined && inputKey !== ctxKey ? inputKey : undefined;
+  const key = explicit ?? ctxKey;
+  let issueId = explicit ? undefined : ctxId;
 
   if (!issueId) {
     if (!key) return { ok: false, cause: 'MISSING' };
@@ -51,8 +62,6 @@ async function resolveTarget(deps: Deps, payload: unknown): Promise<Read<Target>
     if (!isNonEmptyString(id)) return { ok: false, cause: 'BAD_DATA' };
     issueId = id;
   }
-  const url = text(jira.url);
-  const origin = url && /^https:\/\/[^/]+/.test(url) ? /^https:\/\/[^/]+/.exec(url)![0] : '';
   return { ok: true, value: { cloudId, issueId, issueKey: key ?? '', browseBase: origin } };
 }
 
@@ -97,7 +106,7 @@ export async function explainWith(deps: Deps, payload: unknown): Promise<Explain
       ...(panel.lastTest ? { lastTest: panel.lastTest } : {}),
       ...(panel.lastReview ? { lastReview: panel.lastReview } : {}),
       ...(panel.page ? { page: panel.page } : {}),
-      panelUrl: `${t.value.browseBase}/browse/${t.value.issueKey}`,
+      ...(t.value.browseBase && t.value.issueKey ? { panelUrl: `${t.value.browseBase}/browse/${t.value.issueKey}` } : {}),
     };
   } catch {
     return { available: false, message: SAFE_ERROR };

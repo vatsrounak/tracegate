@@ -69,6 +69,8 @@ export async function resolveSopViaRemoteLink(deps: RemoteLinkDeps): Promise<Gra
     const linkId = typeof item.id === 'number' || typeof item.id === 'string' ? String(item.id) : '';
     const url = isObject(item.object) && typeof item.object.url === 'string' ? item.object.url : '';
     if (!linkId || !url) return { ok: false, cause: 'BAD_DATA' };
+    const seen = controlled.get(linkId);
+    if (seen !== undefined && seen !== url) return { ok: false, cause: 'CONFLICT' }; // same id, different target
     controlled.set(linkId, url);
   }
   if (controlled.size === 0) return { ok: false, cause: 'MISSING' };
@@ -120,7 +122,7 @@ function decodeRevision(v: unknown): RequirementRevision | undefined {
     typeof rev !== 'number' ||
     !Number.isSafeInteger(rev) ||
     rev < 1 ||
-    typeof text !== 'string' ||
+    !isNonEmptyString(text) ||
     !isNonEmptyString(buildId) ||
     !isNonEmptyString(testIssueId) ||
     !isNonEmptyString(expectedPageId) ||
@@ -408,25 +410,33 @@ export interface WorkflowInspection {
  * extension ARI ends in `/static/<moduleKey>` attached to the transition into `toStatusId`?
  * Anything unexpected is UNKNOWN (never CONFIGURED).
  */
-export function inspectWorkflowResponse(json: unknown, p: { toStatusId: ID; moduleKey: string }): Exclude<ValidatorAttachment, 'PROBE_CONFIRMED'> {
+export function inspectWorkflowResponse(
+  json: unknown,
+  p: {
+    toStatusId: ID;
+    /** The exact extension ARI of this app and environment. Without it nothing can be confirmed. */
+    extensionAri: string | undefined;
+    /** Name of the gated transition. Defaults to `Approve`. */
+    transitionName?: string;
+    /** When known, the gated transition must also have this id. */
+    transitionId?: ID;
+  },
+): Exclude<ValidatorAttachment, 'PROBE_CONFIRMED'> {
+  if (!isNonEmptyString(p.extensionAri)) return 'UNKNOWN';
   if (!isObject(json) || !Array.isArray(json.workflows) || json.workflows.length === 0) return 'UNKNOWN';
+  const name = p.transitionName ?? 'Approve';
   let sawTransition = false;
   for (const wf of json.workflows) {
     if (!isObject(wf) || !Array.isArray(wf.transitions)) return 'UNKNOWN';
     for (const t of wf.transitions) {
       if (!isObject(t)) return 'UNKNOWN';
-      if (t.toStatusReference !== p.toStatusId || t.type === 'INITIAL') continue;
+      if (t.toStatusReference !== p.toStatusId || t.type === 'INITIAL' || t.name !== name) continue;
+      if (p.transitionId !== undefined && t.id !== p.transitionId) continue;
       sawTransition = true;
       const validators = Array.isArray(t.validators) ? t.validators : [];
       const attached = validators.some((v) => {
         const key = isObject(v) && isObject(v.parameters) ? v.parameters.key : undefined;
-        return (
-          isObject(v) &&
-          v.ruleKey === FORGE_VALIDATOR_RULE_KEY &&
-          typeof key === 'string' &&
-          key.startsWith('ari:cloud:ecosystem::extension/') &&
-          key.endsWith(`/static/${p.moduleKey}`)
-        );
+        return isObject(v) && v.ruleKey === FORGE_VALIDATOR_RULE_KEY && key === p.extensionAri;
       });
       if (attached) return 'CONFIGURED';
     }
@@ -437,7 +447,7 @@ export function inspectWorkflowResponse(json: unknown, p: { toStatusId: ID; modu
 /** POST /rest/api/3/workflows with `projectAndIssueTypes` (needs manage:jira-configuration). */
 export async function inspectWorkflowValidator(
   http: HttpFn,
-  p: { projectId: ID; issueTypeId: ID; toStatusId: ID; moduleKey?: string },
+  p: { projectId: ID; issueTypeId: ID; toStatusId: ID; extensionAri: string | undefined; transitionId?: ID },
 ): Promise<WorkflowInspection> {
   const projectId = safeId(p.projectId);
   const issueTypeId = safeId(p.issueTypeId);
@@ -450,7 +460,11 @@ export async function inspectWorkflowValidator(
   );
   if (!res.ok) return { state: 'UNKNOWN', source: 'WORKFLOWS_API' };
   return {
-    state: inspectWorkflowResponse(res.value.json, { toStatusId: p.toStatusId, moduleKey: p.moduleKey ?? 'tracegate-approve' }),
+    state: inspectWorkflowResponse(res.value.json, {
+      toStatusId: p.toStatusId,
+      extensionAri: p.extensionAri,
+      ...(p.transitionId ? { transitionId: p.transitionId } : {}),
+    }),
     source: 'WORKFLOWS_API',
   };
 }

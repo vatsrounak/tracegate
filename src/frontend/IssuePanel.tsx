@@ -3,88 +3,24 @@ import type {
   AttestCommand,
   Command,
   Decision,
-  Finding,
   PanelModel,
   RpcResult,
 } from '../shared/contracts';
 import { view } from '@forge/bridge';
 import { call, errorText, newRequestId } from './rpc';
-import { Badge, causeLabel, formatClock, formatInstant, linkModeLabel, type Tone } from './shared';
+import { Badge, causeLabel, formatClock, formatInstant, linkModeLabel } from './shared';
+import {
+  attestationCopy,
+  attestationStatus,
+  createFlightGuard,
+  verdict,
+  verificationCopy,
+  verificationStatus,
+} from './panel-logic';
 
 const DEFAULT_SCENARIO_NOTE = 'Scenario history: heading corrected yesterday';
 const MAX_RATIONALE = 1000;
 const FOCUS_REFRESH_MIN_MS = 1500;
-
-interface Status {
-  label: string;
-  tone: Tone;
-}
-
-function findingFor(m: PanelModel, area: Finding['area']): Finding | undefined {
-  return m.evaluation.findings.find((f) => f.area === area && f.code !== 'UNABLE_TO_VERIFY');
-}
-
-function verificationStatus(m: PanelModel): Status {
-  const rev = m.requirement?.rev ?? '?';
-  switch (findingFor(m, 'verification')?.code) {
-    case 'BLOCKED_FAILED_VERIFICATION':
-      return { label: `FAILED FOR REV ${rev}`, tone: 'bad' };
-    case 'BLOCKED_MISSING_VERIFICATION':
-      return { label: `NO RUN FOR REV ${rev}`, tone: 'bad' };
-    case 'BLOCKED_STALE_VERIFICATION':
-      return { label: `STALE FOR REV ${rev}`, tone: 'bad' };
-    default:
-      break;
-  }
-  const t = m.lastTest;
-  if (t && t.result === 'PASS' && t.reqRev === m.requirement?.rev && t.buildId === m.requirement?.buildId) {
-    return { label: `PASSED FOR REV ${rev}`, tone: 'ok' };
-  }
-  return { label: 'UNKNOWN', tone: 'neutral' };
-}
-
-function attestationStatus(m: PanelModel): Status {
-  const rev = m.requirement?.rev ?? '?';
-  switch (findingFor(m, 'attestation')?.code) {
-    case 'BLOCKED_MISSING_ATTESTATION':
-      return { label: 'NO REVIEW RECORDED', tone: 'bad' };
-    case 'BLOCKED_STALE_ATTESTATION':
-      return { label: `STALE FOR REV ${rev}`, tone: 'bad' };
-    default:
-      break;
-  }
-  const a = m.lastReview;
-  if (a && a.reqRev === m.requirement?.rev && a.pageVersion === m.page?.version) {
-    return { label: `CURRENT FOR REV ${rev}`, tone: 'ok' };
-  }
-  return { label: 'UNKNOWN', tone: 'neutral' };
-}
-
-function verdict(m: PanelModel): { title: string; detail: string; tone: Tone; glyph: string } {
-  const e = m.evaluation;
-  if (e.allow) {
-    return {
-      title: 'READY TO APPROVE',
-      detail: 'Verification and SOP impact review both match the active requirement revision.',
-      tone: 'ok',
-      glyph: '✓',
-    };
-  }
-  if (e.primary === 'UNABLE_TO_VERIFY') {
-    return {
-      title: 'UNABLE TO VERIFY',
-      detail: 'Approval is blocked until the evidence can be read and confirmed.',
-      tone: 'warn',
-      glyph: '!',
-    };
-  }
-  return {
-    title: 'BLOCKED',
-    detail: 'Approval is blocked: the recorded evidence does not match the active requirement revision.',
-    tone: 'bad',
-    glyph: '✕',
-  };
-}
 
 type Notice = { tone: 'bad' | 'ok'; text: string } | null;
 
@@ -99,6 +35,8 @@ export function IssuePanel() {
   const ticket = useRef(0);
   const lastLoad = useRef(0);
   const pendingId = useRef<{ key: string; id: string } | null>(null);
+  // Immediate (non-state) guard for foreground work: quiet focus refreshes are skipped while it is held.
+  const [flight] = useState(createFlightGuard);
 
   const apply = useCallback((n: number, r: RpcResult<PanelModel>): boolean => {
     if (n !== ticket.current) return false; // out-of-order response: discard
@@ -113,14 +51,25 @@ export function IssuePanel() {
 
   const load = useCallback(
     async (quiet = false) => {
+      let token: symbol | null = null;
+      if (quiet) {
+        // A refresh / verify / attest / reset is already running: let it own the screen.
+        if (!flight.allowsQuiet()) return;
+      } else {
+        token = flight.begin();
+        if (!token) return;
+        setBusy('refresh');
+      }
       const n = ++ticket.current;
       lastLoad.current = Date.now();
-      if (!quiet) setBusy('refresh');
-      const r = await call('getPanel', {});
-      apply(n, r);
-      if (n === ticket.current && !quiet) setBusy(null);
+      try {
+        apply(n, await call('getPanel', {}));
+      } finally {
+        // Release by ownership, not by ticket: a newer quiet load must never leave `busy` stuck.
+        if (token && flight.end(token)) setBusy(null);
+      }
     },
-    [apply],
+    [apply, flight],
   );
 
   useEffect(() => {
@@ -155,30 +104,38 @@ export function IssuePanel() {
 
   const run = useCallback(
     async (kind: 'verify' | 'attest' | 'reset', send: () => Promise<RpcResult<PanelModel>>, success: string) => {
+      const token = flight.begin();
+      if (!token) return; // another foreground action is in flight
       setBusy(kind);
       setNotice(null);
-      const n = ++ticket.current;
-      const r = await send();
-      if (r.ok) {
-        pendingId.current = null;
-        apply(n, r);
-        setNotice({ tone: 'ok', text: success });
-        if (kind === 'reset') {
-          // Best-effort: refresh Jira's top-level status pill (Approved -> In Review).
-          try {
-            await view.refresh();
-          } catch {
-            /* ignore: the panel itself is already up to date */
+      const n = ++ticket.current; // any quiet refresh started earlier is now stale and is discarded
+      let conflict = false;
+      try {
+        const r = await send();
+        if (r.ok) {
+          pendingId.current = null;
+          apply(n, r);
+          setNotice({ tone: 'ok', text: success });
+          if (kind === 'reset') {
+            // Best-effort: refresh Jira's top-level status pill (Approved -> In Review).
+            try {
+              await view.refresh();
+            } catch {
+              /* ignore: the panel itself is already up to date */
+            }
           }
+        } else {
+          if (r.error === 'CONFLICT' || r.error === 'DENIED' || r.error === 'INVALID') pendingId.current = null;
+          setNotice({ tone: 'bad', text: errorText[r.error] ?? errorText.UNAVAILABLE! });
+          conflict = r.error === 'CONFLICT';
         }
-      } else {
-        if (r.error === 'CONFLICT' || r.error === 'DENIED' || r.error === 'INVALID') pendingId.current = null;
-        setNotice({ tone: 'bad', text: errorText[r.error] ?? errorText.UNAVAILABLE! });
-        if (r.error === 'CONFLICT') void load(true);
+      } finally {
+        if (flight.end(token)) setBusy(null);
       }
-      setBusy(null);
+      // After the slot is released, so the quiet reload is not skipped by the guard.
+      if (conflict) void load(true);
     },
-    [apply, load],
+    [apply, load, flight],
   );
 
   const onVerify = () => {
@@ -228,12 +185,12 @@ export function IssuePanel() {
     );
   }
 
-  const v = verdict(model);
+  const v = verdict(model, loadError);
   const req = model.requirement;
   const page = model.page;
   const notReady = model.phase !== 'READY';
-  const vs = verificationStatus(model);
-  const as = attestationStatus(model);
+  const vs = verificationStatus(model, loadError);
+  const as = attestationStatus(model, loadError);
   const unknownFindings = model.evaluation.findings.filter((f) => f.code === 'UNABLE_TO_VERIFY');
   const t = model.lastTest;
   const a = model.lastReview;
@@ -324,7 +281,7 @@ export function IssuePanel() {
           <p className="cell-line">
             <Badge tone={vs.tone}>{vs.label}</Badge>
           </p>
-          <p className="muted small">{findingFor(model, 'verification')?.message ?? 'Latest run matches the active revision and build.'}</p>
+          <p className="muted small">{verificationCopy(model, loadError)}</p>
           <button
             type="button"
             className={vs.tone === 'ok' ? 'btn' : 'btn btn-primary'}
@@ -374,7 +331,7 @@ export function IssuePanel() {
               {a.decision === 'UPDATED' ? 'Procedure updated' : 'No change needed'} · {formatInstant(a.at)}
             </p>
           )}
-          <p className="muted small">{findingFor(model, 'attestation')?.message ?? 'Latest review matches the active revision and live SOP version.'}</p>
+          <p className="muted small">{attestationCopy(model, loadError)}</p>
           {req && page && model.canAttest ? (
             <ReviewForm
               key={`${req.rev}-${page.version}-${model.ledgerSeq}`}
@@ -398,7 +355,14 @@ export function IssuePanel() {
           {!model.graph.ok ? ` · link ${causeLabel[model.graph.cause]}` : ''} · generation {model.generation}
         </span>
         <span className="reset">
-          {confirmReset ? (
+          {!model.canReset ? (
+            <>
+              <button type="button" className="btn btn-subtle" disabled>
+                Reset Scenario
+              </button>{' '}
+              <span className="muted small">Only the scenario owner can reset, once the scenario is ready.</span>
+            </>
+          ) : confirmReset ? (
             <span role="group" aria-label="Confirm reset">
               <span className="small">Reset restores the SOP baseline and clears Rev {req?.rev ?? ''} evidence.</span>{' '}
               <button type="button" className="btn btn-danger" onClick={onReset} disabled={busy !== null}>

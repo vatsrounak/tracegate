@@ -305,21 +305,21 @@ describe('workflow validator inspection', () => {
   const attached = { ruleKey: 'forge:expression-validator', parameters: { key: ARI, config: '{}' } };
 
   it('CONFIGURED when the Forge validator is on the Approve transition', () => {
-    expect(inspectWorkflowResponse(wf([attached]), { toStatusId: '10022', moduleKey: 'tracegate-approve' })).toBe('CONFIGURED');
+    expect(inspectWorkflowResponse(wf([attached]), { toStatusId: '10022', extensionAri: ARI })).toBe('CONFIGURED');
   });
 
   it('MISSING when absent or when a different module is attached', () => {
-    expect(inspectWorkflowResponse(wf([]), { toStatusId: '10022', moduleKey: 'tracegate-approve' })).toBe('MISSING');
+    expect(inspectWorkflowResponse(wf([]), { toStatusId: '10022', extensionAri: ARI })).toBe('MISSING');
     const other = { ruleKey: 'forge:expression-validator', parameters: { key: ARI.replace('tracegate-approve', 'other-app') } };
-    expect(inspectWorkflowResponse(wf([other]), { toStatusId: '10022', moduleKey: 'tracegate-approve' })).toBe('MISSING');
+    expect(inspectWorkflowResponse(wf([other]), { toStatusId: '10022', extensionAri: ARI })).toBe('MISSING');
     const wrongRule = { ruleKey: 'system:something', parameters: { key: ARI } };
-    expect(inspectWorkflowResponse(wf([wrongRule]), { toStatusId: '10022', moduleKey: 'tracegate-approve' })).toBe('MISSING');
+    expect(inspectWorkflowResponse(wf([wrongRule]), { toStatusId: '10022', extensionAri: ARI })).toBe('MISSING');
   });
 
   it('UNKNOWN for unexpected shapes or an unknown target status', () => {
-    expect(inspectWorkflowResponse(null, { toStatusId: '1', moduleKey: 'm' })).toBe('UNKNOWN');
-    expect(inspectWorkflowResponse({ workflows: [] }, { toStatusId: '1', moduleKey: 'm' })).toBe('UNKNOWN');
-    expect(inspectWorkflowResponse(wf([attached], '99999'), { toStatusId: '10022', moduleKey: 'tracegate-approve' })).toBe('UNKNOWN');
+    expect(inspectWorkflowResponse(null, { toStatusId: '1', extensionAri: ARI })).toBe('UNKNOWN');
+    expect(inspectWorkflowResponse({ workflows: [] }, { toStatusId: '1', extensionAri: ARI })).toBe('UNKNOWN');
+    expect(inspectWorkflowResponse(wf([attached], '99999'), { toStatusId: '10022', extensionAri: ARI })).toBe('UNKNOWN');
   });
 
   it('posts projectAndIssueTypes and degrades to UNKNOWN on errors', async () => {
@@ -328,10 +328,10 @@ describe('workflow validator inspection', () => {
       body = init?.body ?? '';
       return res(200, wf([attached]));
     };
-    const r = await inspectWorkflowValidator(rec, { projectId: '10201', issueTypeId: '10005', toStatusId: '10022' });
+    const r = await inspectWorkflowValidator(rec, { projectId: '10201', issueTypeId: '10005', toStatusId: '10022', extensionAri: ARI });
     expect(r).toEqual({ state: 'CONFIGURED', source: 'WORKFLOWS_API' });
     expect(JSON.parse(body)).toEqual({ projectAndIssueTypes: [{ projectId: '10201', issueTypeId: '10005' }] });
-    expect(await inspectWorkflowValidator(async () => res(403), { projectId: '1', issueTypeId: '2', toStatusId: '3' })).toEqual({
+    expect(await inspectWorkflowValidator(async () => res(403), { projectId: '1', issueTypeId: '2', toStatusId: '3', extensionAri: ARI })).toEqual({
       state: 'UNKNOWN',
       source: 'WORKFLOWS_API',
     });
@@ -426,5 +426,142 @@ describe('empty 2xx bodies', () => {
     expect((await readRequirementBaseline(http(res(200, '')), '10')).ok).toBe(false);
     expect((await getPageSnapshot({ http: http(res(200, '')), cloudId: 'c', pageId: '1' })).ok).toBe(false);
     expect((await resolveSopViaRemoteLink({ http: http(res(200, '')), cloudId: 'c', issueId: '1' })).ok).toBe(false);
+  });
+});
+
+describe('pre-ship hardening: graph decoding (P1-05)', () => {
+  it('requires pageInfo with a boolean hasNextPage (BAD_DATA otherwise)', async () => {
+    for (const pageInfo of [undefined, null, 'x', {}, { hasNextPage: 'false' }, { hasNextPage: 1 }, { endCursor: 'c' }]) {
+      const body = { data: { customQuery: { edges: [node('rl-1')], ...(pageInfo === undefined ? {} : { pageInfo }) } } };
+      expect(await graph(twg(body).request)).toEqual({ ok: false, cause: 'BAD_DATA' });
+    }
+  });
+
+  it('a row without a valid link column is unreadable (PARTIAL)', async () => {
+    const otherColumn = { node: { columns: [{ key: 'other', value: { data: { id: 'x', webUrl: PAGE_URL } } }] } };
+    expect(await graph(twg(gql([node('rl-1'), otherColumn])).request)).toEqual({ ok: false, cause: 'PARTIAL' });
+    const noColumns = { node: { columns: [] } };
+    expect(await graph(twg(gql([noColumns])).request)).toEqual({ ok: false, cause: 'PARTIAL' });
+    const noId = node('rl-1', { id: '' });
+    expect(await graph(twg(gql([noId])).request)).toEqual({ ok: false, cause: 'PARTIAL' });
+  });
+
+  it('rejects the same link id with a different webUrl or relationship', async () => {
+    const otherUrl = node('rl-1', { webUrl: 'https://x.atlassian.net/wiki/spaces/S/pages/999/Other' });
+    expect(await graph(twg(gql([node('rl-1'), otherUrl])).request)).toEqual({ ok: false, cause: 'CONFLICT' });
+    const otherRel = node('rl-1', { relationship: 'relates to' });
+    expect(await graph(twg(gql([node('rl-1'), otherRel])).request)).toEqual({ ok: false, cause: 'CONFLICT' });
+    // Across pages too.
+    const across = twg(gql([node('rl-1')], { hasNextPage: true, endCursor: 'c1' }), gql([otherUrl]));
+    expect(await graph(across.request)).toEqual({ ok: false, cause: 'CONFLICT' });
+    const acrossRel = twg(gql([node('rl-1')], { hasNextPage: true, endCursor: 'c1' }), gql([otherRel]));
+    expect(await graph(acrossRel.request)).toEqual({ ok: false, cause: 'CONFLICT' });
+  });
+
+  it('still accepts an identical repeat across pages', async () => {
+    const t = twg(gql([node('rl-1')], { hasNextPage: true, endCursor: 'c1' }), gql([node('rl-1')]));
+    expect((await graph(t.request)).ok).toBe(true);
+  });
+});
+
+describe('pre-ship hardening: links (P0-04)', () => {
+  it('pageIdFromUrl requires https and a well-formed URL', () => {
+    expect(pageIdFromUrl('https://x.atlassian.net/wiki/spaces/S/pages/3670017/SOP')).toBe('3670017');
+    expect(pageIdFromUrl('https://x.atlassian.net/wiki/pages/viewpage.action?pageId=3670017')).toBe('3670017');
+    expect(pageIdFromUrl('http://x.atlassian.net/wiki/spaces/S/pages/3670017/SOP')).toBeUndefined();
+    expect(pageIdFromUrl('javascript:alert(1)//pages/3670017/')).toBeUndefined();
+    expect(pageIdFromUrl('ftp://x/wiki/spaces/S/pages/3670017')).toBeUndefined();
+    expect(pageIdFromUrl('/wiki/spaces/S/pages/3670017')).toBeUndefined();
+    expect(pageIdFromUrl('not a url pages/3670017')).toBeUndefined();
+    expect(pageIdFromUrl('https://x.atlassian.net/wiki/pages/viewpage.action?pageId=abc')).toBeUndefined();
+    expect(pageIdFromUrl('https://example.com/docs')).toBeUndefined();
+  });
+
+  it('a non-HTTPS controlled remote link is BAD_DATA', async () => {
+    const r = await resolveSopViaRemoteLink({
+      http: http(res(200, [{ id: 1, relationship: SOP_LINK_RELATIONSHIP, object: { url: 'http://x.atlassian.net/wiki/spaces/S/pages/3670017/SOP', title: 't' } }])),
+      cloudId: 'cloud-1',
+      issueId: '10001',
+      deadlineMs: 50,
+    });
+    expect(r).toEqual({ ok: false, cause: 'BAD_DATA' });
+  });
+
+  it('rejects conflicting duplicate remote-link ids, accepts identical repeats', async () => {
+    const link = (id: number, url: string) => ({ id, relationship: SOP_LINK_RELATIONSHIP, object: { url, title: 't' } });
+    const run = (list: unknown[]) =>
+      resolveSopViaRemoteLink({ http: http(res(200, list)), cloudId: 'cloud-1', issueId: '10001', deadlineMs: 50 });
+    expect(await run([link(5, PAGE_URL), link(5, 'https://x.atlassian.net/wiki/spaces/S/pages/999/Other')])).toEqual({ ok: false, cause: 'CONFLICT' });
+    expect((await run([link(5, PAGE_URL), link(5, PAGE_URL)])).ok).toBe(true);
+  });
+
+  it('an empty requirement baseline text is BAD_DATA', async () => {
+    const rev = {
+      requirementIssueId: '10002',
+      rev: 4,
+      text: 'UTC offset',
+      buildId: 'DEMO-004',
+      testIssueId: '10003',
+      expectedPageId: '3670017',
+      expectedSpaceId: '3375106',
+      ownerId: 'acct-1',
+    };
+    expect((await readRequirementBaseline(http(res(200, { value: rev })), '10002')).ok).toBe(true);
+    for (const text of ['', '   ']) {
+      expect(await readRequirementBaseline(http(res(200, { value: { ...rev, text } })), '10002')).toEqual({ ok: false, cause: 'BAD_DATA' });
+    }
+  });
+});
+
+describe('pre-ship hardening: workflow inspection (P0-03)', () => {
+  const ARI = 'ari:cloud:ecosystem::extension/app-1/env-prod/static/tracegate-approve';
+  const validator = (key = ARI) => ({ ruleKey: 'forge:expression-validator', parameters: { key, config: '{}' } });
+  const wf = (transitions: unknown[]) => ({ workflows: [{ name: 'W', transitions }] });
+  const t = (name: string, validators: unknown[], over: Record<string, unknown> = {}) => ({
+    id: name === 'Approve' ? '11' : '21',
+    name,
+    type: 'DIRECTED',
+    toStatusReference: '10022',
+    validators,
+    ...over,
+  });
+  const p = { toStatusId: '10022', extensionAri: ARI };
+
+  it('matches the exact Approve transition and the exact extension ARI', () => {
+    expect(inspectWorkflowResponse(wf([t('Approve', [validator()])]), p)).toBe('CONFIGURED');
+    expect(inspectWorkflowResponse(wf([t('Approve', [validator()])]), { ...p, transitionId: '11' })).toBe('CONFIGURED');
+  });
+
+  it('a validator on another transition into the same status does not count', () => {
+    // "Skip review" also lands in Approved and carries the validator, but Approve itself has none.
+    const json = wf([t('Approve', []), t('Skip review', [validator()], { id: '31' })]);
+    expect(inspectWorkflowResponse(json, p)).toBe('MISSING');
+    // Only a non-Approve transition leads to the status: nothing to confirm.
+    expect(inspectWorkflowResponse(wf([t('Reopen', [validator()])]), p)).toBe('UNKNOWN');
+  });
+
+  it('the Approve transition must also have the stored transition id when it is known', () => {
+    const json = wf([t('Approve', [validator()])]);
+    expect(inspectWorkflowResponse(json, { ...p, transitionId: '99' })).toBe('UNKNOWN');
+  });
+
+  it('the same module key from another app or environment is MISSING, not CONFIGURED', () => {
+    const other = 'ari:cloud:ecosystem::extension/app-2/env-dev/static/tracegate-approve';
+    expect(inspectWorkflowResponse(wf([t('Approve', [validator(other)])]), p)).toBe('MISSING');
+    expect(inspectWorkflowResponse(wf([t('Approve', [validator(`${ARI}/extra`)])]), p)).toBe('MISSING');
+  });
+
+  it('without a known extension ARI nothing can be confirmed', () => {
+    expect(inspectWorkflowResponse(wf([t('Approve', [validator()])]), { toStatusId: '10022', extensionAri: undefined })).toBe('UNKNOWN');
+    expect(inspectWorkflowResponse(wf([t('Approve', [validator()])]), { toStatusId: '10022', extensionAri: '  ' })).toBe('UNKNOWN');
+  });
+
+  it('inspectWorkflowValidator passes the ARI and transition id through', async () => {
+    const ok = http(res(200, wf([t('Approve', [validator()])])));
+    expect(await inspectWorkflowValidator(ok, { projectId: '1', issueTypeId: '2', toStatusId: '10022', extensionAri: ARI, transitionId: '11' })).toEqual({
+      state: 'CONFIGURED',
+      source: 'WORKFLOWS_API',
+    });
+    expect((await inspectWorkflowValidator(ok, { projectId: '1', issueTypeId: '2', toStatusId: '10022', extensionAri: undefined })).state).toBe('UNKNOWN');
   });
 });

@@ -188,6 +188,7 @@ export function buildPanel(r: EvalResult, actorId?: ID): PanelModel {
       evaluation,
       canVerify: false,
       canAttest: false,
+      canReset: false,
     };
   }
   const ledger = input.ledger.ok ? input.ledger.value : undefined;
@@ -208,6 +209,8 @@ export function buildPanel(r: EvalResult, actorId?: ID): PanelModel {
     evaluation,
     canVerify: ready,
     canAttest: ready && !!page && !!actorId && actorId === page.ownerId,
+    // Same rule the server enforces in `resetScenario`: only the seed owner (who owns the SOP).
+    canReset: ready && !!actorId && actorId === state.ownerId,
     scenarioNote: SCENARIO_NOTE,
   };
 }

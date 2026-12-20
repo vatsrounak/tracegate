@@ -595,6 +595,71 @@ describe('T16 Rovo is read-only and agrees with the panel and the validator', ()
     expect(r.page).toBeUndefined();
   });
 
+  it('target precedence: an explicit different valid issueKey is resolved with the user permissions, otherwise context wins', async () => {
+    const c = await setup();
+    const other = c.world.issues.find((i) => i.key !== c.changeKey)!;
+    const ctx = { cloudId: c.world.cloudId, jira: { issueId: c.issue.id, issueKey: c.changeKey, url: `${c.world.site}/browse/${c.changeKey}` } };
+
+    // Explicit different key: the Jira lookup runs and the other (unmanaged) issue is evaluated, not the open one.
+    c.world.calls.length = 0;
+    const explicit = await explainWith(c.deps, { issueKey: other.key.toLowerCase(), context: ctx });
+    if (!('evaluation' in explicit)) throw new Error('unavailable');
+    expect(c.world.calls.some((x) => x === `GET /rest/api/3/issue/${other.key}`)).toBe(true);
+    expect(explicit.requirement).toBeUndefined();
+    expect(explicit.panelUrl).toBe(`${c.world.site}/browse/${other.key}`);
+
+    // Same key as context, empty, or malformed: the context work item is used and no key lookup is needed.
+    for (const issueKey of [c.changeKey, '', 'not a key', '   ']) {
+      c.world.calls.length = 0;
+      const r = await explainWith(c.deps, { issueKey, context: ctx });
+      if (!('evaluation' in r)) throw new Error('unavailable');
+      expect(r.requirement).toMatchObject({ rev: 4 });
+      expect(c.world.calls.some((x) => x === `GET /rest/api/3/issue/${c.changeKey}`)).toBe(false);
+    }
+
+    // The same rule applies to the draft action.
+    const d = await draftRemediationWith(c.deps, { issueKey: other.key, area: 'verification', context: ctx });
+    expect(d).toBeNull();
+  });
+
+  it('with no usable context or key the work item is unavailable', async () => {
+    const c = await setup();
+    expect(await explainWith(c.deps, { context: { cloudId: c.world.cloudId } })).toMatchObject({ available: false });
+    expect(await explainWith(c.deps, { issueKey: 'nope', context: { cloudId: c.world.cloudId } })).toMatchObject({ available: false });
+  });
+
+  it('omits panelUrl instead of emitting a broken /browse/ URL', async () => {
+    const c = await setup();
+    const noUrl = await explainWith(c.deps, { context: { cloudId: c.world.cloudId, jira: { issueId: c.issue.id, issueKey: c.changeKey } } });
+    if (!('evaluation' in noUrl)) throw new Error('unavailable');
+    expect(noUrl.requirement).toMatchObject({ rev: 4 });
+    expect('panelUrl' in noUrl).toBe(false);
+
+    const noKey = await explainWith(c.deps, { context: { cloudId: c.world.cloudId, jira: { issueId: c.issue.id, url: `${c.world.site}/browse/X` } } });
+    if (!('evaluation' in noKey)) throw new Error('unavailable');
+    expect('panelUrl' in noKey).toBe(false);
+    expect(JSON.stringify(noKey)).not.toContain('/browse/"');
+  });
+
+  it('the manifest makes issueKey optional for both actions and drops the unused Confluence graph scope', () => {
+    const manifest = readFileSync(new URL('../../manifest.yml', import.meta.url), 'utf8');
+    const issueKeyBlocks = [...manifest.matchAll(/issueKey:\n\s+title: [^\n]+\n\s+type: string\n\s+required: (\w+)/g)].map((m) => m[1]);
+    expect(issueKeyBlocks).toEqual(['false', 'false']);
+    expect(manifest).not.toContain('read:graph:page:confluence');
+    expect(manifest).toContain('read:graph:issue-remote-link:jira');
+  });
+
+  it('agent prompt and skill agree on draft key, null drafts and the validator distinction', () => {
+    for (const file of ['../../src/rovo/agent.md', '../../src/rovo/skills/review-change/SKILL.md']) {
+      const text = readFileSync(new URL(file, import.meta.url), 'utf8');
+      expect(text).toContain('`Draft key: <key>`');
+      expect(text).toMatch(/null/);
+      expect(text).toMatch(/not currently blocked/);
+      expect(text).toMatch(/native workflow validator/);
+      expect(text).toContain('UNABLE_TO_VERIFY');
+    }
+  });
+
   it('the manifest exposes only the two read-only actions', () => {
     const manifest = readFileSync(new URL('../../manifest.yml', import.meta.url), 'utf8');
     const keys = [...manifest.matchAll(/^ {4}- key: (tracegate-(?:explain|draft))\n {6}name:/gm)].map((m) => m[1]);
@@ -614,21 +679,61 @@ describe('checkSetup (validator attachment)', () => {
     expect(m.changeUrl).toBe(`${c.world.site}/browse/${c.changeKey}`);
   });
 
-  it('falls back to a negative probe when the API cannot tell, and never approves real evidence', async () => {
+  const transitionPosts = (c: Ctx) => c.world.calls.filter((x) => x.startsWith('POST') && x.includes('/transitions'));
+  const withProbe = async (c: Ctx) => {
+    const doc = await loadDocOf(c.deps, c.world);
+    c.deps.store.poke(c.world.cloudId, {
+      scenario: { ...doc.scenario, workflowProbe: { transitionId: doc.scenario.resources.approveTransitionId!, at: '2026-12-01T00:00:00.000Z', blocked: true } },
+      ledger: doc.ledger,
+    });
+  };
+
+  it('is read-only: when the API cannot tell it reports UNKNOWN and never fires a real transition', async () => {
     const c = await setup();
     c.world.fault(/^POST \/rest\/api\/3\/workflows$/, { status: 500, times: 5 });
+    c.world.calls.length = 0;
     const m = data(await c.rpc.checkSetup(actorFor(c.world), {}));
-    expect(m.workflow).toBe('PROBE_CONFIRMED');
+    expect(m.workflow).toBe('UNKNOWN');
+    expect(transitionPosts(c)).toEqual([]);
     expect(c.world.statusName(c.issue)).toBe('In Review');
   });
 
-  it('reports MISSING and reopens the change when no validator is attached', async () => {
+  it('reports MISSING without any transition when no validator is attached', async () => {
     const c = await setup();
     c.world.validator = undefined; // simulates a workflow without the TraceGate validator
     c.world.workflows[0]!.transitions.forEach((t: { validators: unknown[] }) => (t.validators = []));
+    c.world.calls.length = 0;
     const m = data(await c.rpc.checkSetup(actorFor(c.world), {}));
     expect(m.workflow).toBe('MISSING');
-    expect(c.world.statusName(c.issue)).toBe('In Review'); // the probe approved it, then reopened it
+    expect(transitionPosts(c)).toEqual([]);
+    expect(c.world.statusName(c.issue)).toBe('In Review');
+  });
+
+  it('a validator from another app or environment does not count as configured', async () => {
+    const c = await setup();
+    c.world.workflows[0]!.transitions.forEach((t: { validators: { parameters: { key: string } }[] }) =>
+      t.validators.forEach((v) => (v.parameters.key = 'ari:cloud:ecosystem::extension/other-app/other-env/static/tracegate-approve')),
+    );
+    expect(data(await c.rpc.checkSetup(actorFor(c.world), {})).workflow).toBe('MISSING');
+  });
+
+  it('a live MISSING overrides and clears an older stored PROBE_CONFIRMED', async () => {
+    const c = await setup();
+    await withProbe(c);
+    c.world.workflows[0]!.transitions.forEach((t: { validators: unknown[] }) => (t.validators = []));
+    // Even the read-only getSetup (no write) does not let the old probe override MISSING.
+    expect(data(await c.rpc.getSetup(actorFor(c.world), {})).workflow).toBe('MISSING');
+    const m = data(await c.rpc.checkSetup(actorFor(c.world), {}));
+    expect(m.workflow).toBe('MISSING');
+    expect((await loadDocOf(c.deps, c.world)).scenario.workflowProbe).toBeUndefined();
+  });
+
+  it('an older PROBE_CONFIRMED still stands in while live inspection is UNKNOWN', async () => {
+    const c = await setup();
+    await withProbe(c);
+    c.world.fault(/^POST \/rest\/api\/3\/workflows$/, { status: 500, times: 5 });
+    const m = data(await c.rpc.checkSetup(actorFor(c.world), {}));
+    expect(m).toMatchObject({ workflow: 'PROBE_CONFIRMED', workflowSource: 'NEGATIVE_PROBE' });
   });
 
   it('does not probe when the evidence would pass', async () => {
@@ -742,5 +847,44 @@ describe('linkMode upgrade when TWG_QUERY_KEY becomes available', () => {
     const p = data(await rpc.getPanel(actor, {}));
     data(await rpc.reset(actor, { requestId: uid(), generation: p.generation, expectedSeq: p.ledgerSeq }));
     expect((await loadDocOf(deps, world)).scenario.linkMode).toBe('JIRA_REMOTE_LINK_FALLBACK');
+  });
+});
+
+describe('P1-07 reset is owner-only', () => {
+  it('the seed owner (solo judge) can reset and sees canReset on the panel', async () => {
+    const c = await setup();
+    const p = await panel(c);
+    expect(p.canReset).toBe(true);
+    const after = data(await c.rpc.reset(c.actor, resetCmd(p)));
+    expect(after.generation).toBe(2);
+    expect(after.canReset).toBe(true);
+  });
+
+  it('another user gets canReset=false and a DENIED reset that changes nothing', async () => {
+    const c = await setup();
+    const other = actorFor(c.world, c.issue, 'acct-someone-else');
+    const p = data(await c.rpc.getPanel(other, {}));
+    expect(p.canReset).toBe(false);
+    const before = c.deps.store.raw(c.world.cloudId);
+    const version = c.world.pages.get(c.pageId)!.version;
+    c.world.calls.length = 0;
+    expect(await c.rpc.reset(other, resetCmd(p))).toMatchObject({ ok: false, error: 'DENIED' });
+    expect(c.deps.store.raw(c.world.cloudId)).toBe(before);
+    expect(c.world.pages.get(c.pageId)!.version).toBe(version);
+    expect(c.world.writes()).toEqual([]);
+  });
+
+  it('reset recovery through resume is owner-only as well', async () => {
+    const c = await setup();
+    c.world.fault(/^PUT \/wiki\/api\/v2\/pages\//, { status: 500, times: 1 });
+    expect((await c.rpc.reset(c.actor, resetCmd(await panel(c)))).ok).toBe(false);
+    expect((await loadDocOf(c.deps, c.world)).scenario.phase).toBe('RECOVERY');
+
+    const denied = await c.rpc.resume(actorFor(c.world, c.issue, 'acct-someone-else'), { requestId: uid() });
+    expect(denied).toMatchObject({ ok: false, error: 'DENIED' });
+    expect((await loadDocOf(c.deps, c.world)).scenario.phase).toBe('RECOVERY');
+
+    const done = data(await c.rpc.resume(actorFor(c.world), { requestId: uid() }));
+    expect(done.phase).toBe('READY');
   });
 });

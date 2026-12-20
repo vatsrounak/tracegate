@@ -35,7 +35,7 @@ export function decodeRevision(v: unknown): v is RequirementRevision {
     typeof r === 'object' &&
     isNonEmpty(r.requirementIssueId) &&
     isPosInt(r.rev) &&
-    typeof r.text === 'string' &&
+    isNonEmpty(r.text) &&
     isNonEmpty(r.buildId) &&
     isNonEmpty(r.testIssueId) &&
     isNonEmpty(r.expectedPageId) &&
@@ -100,6 +100,11 @@ export function decodeSnapshot(v: unknown): v is ConfluenceSnapshot {
   );
 }
 
+/** Evidence order must come from `seq`, never from array position, so duplicate sequence numbers are rejected. */
+function uniqueSeq(items: readonly { seq: number }[]): boolean {
+  return new Set(items.map((i) => i.seq)).size === items.length;
+}
+
 export function decodeLedger(v: unknown): v is Ledger {
   const l = v as Partial<Ledger> | null;
   return (
@@ -114,6 +119,8 @@ export function decodeLedger(v: unknown): v is Ledger {
     l.runs.every(decodeRun) &&
     Array.isArray(l.attestations) &&
     l.attestations.every(decodeAttestation) &&
+    uniqueSeq(l.runs) &&
+    uniqueSeq(l.attestations) &&
     Array.isArray(l.receipts) &&
     l.receipts.every(
       (r) => !!r && isNonEmpty(r.id) && isNonEmpty(r.kind) && isNonEmpty(r.fingerprint) && isNonNegInt(r.seq),

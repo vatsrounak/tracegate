@@ -57,8 +57,8 @@ modules:
         issueKey:
           title: Work item key
           type: string
-          required: true
-          description: Key of the Jira change work item, for example TGDEMO-1. Use the work item the user has open.
+          required: false
+          description: Optional. Key of a different Jira change work item, for example TGDEMO-1. Leave empty to use the work item the user has open.
     - key: tracegate-draft
       name: Draft TraceGate remediation
       function: tracegate-draft-fn
@@ -68,8 +68,8 @@ modules:
         issueKey:
           title: Work item key
           type: string
-          required: true
-          description: Key of the Jira change work item, for example TGDEMO-1. Use the work item the user has open.
+          required: false
+          description: Optional. Key of a different Jira change work item, for example TGDEMO-1. Leave empty to use the work item the user has open.
         area:
           title: Evidence area
           type: string
@@ -100,7 +100,6 @@ permissions:
     - read:space:confluence
     - read:graph:issue:jira
     - read:graph:issue-remote-link:jira
-    - read:graph:page:confluence
 app:
   runtime:
     name: nodejs24.x

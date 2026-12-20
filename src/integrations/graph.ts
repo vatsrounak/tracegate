@@ -10,7 +10,9 @@
  *  - zero rows (this is also what a missing TWG scope looks like: silent omission)
  *  - rows whose node data is null (partial scope), or more pages than we are willing to walk
  *  - zero or more than one distinct controlled SOP link
- * Pagination repeats of the same link id are de-duplicated before counting.
+ *  - missing or malformed `pageInfo.hasNextPage` (BAD_DATA), rows without a readable `link` column (PARTIAL)
+ *  - the same link id with a different webUrl or relationship (CONFLICT)
+ * Pagination repeats of the same link id are accepted only when identical, then counted once.
  */
 import type { GraphResolution, ID, UnknownCause } from '../shared/contracts';
 import {
@@ -86,9 +88,22 @@ function causeForGraphqlError(errors: unknown[]): UnknownCause {
   return 'UPSTREAM';
 }
 
+interface LinkInfo {
+  webUrl: string;
+  relationship: string;
+}
+
+/** Add a link by id. A repeated id is accepted only when its webUrl and relationship are identical. */
+function mergeLink(into: Map<string, LinkInfo>, id: string, info: LinkInfo): boolean {
+  const seen = into.get(id);
+  if (seen && (seen.webUrl !== info.webUrl || seen.relationship !== info.relationship)) return false;
+  into.set(id, info);
+  return true;
+}
+
 interface PageResult {
   ok: true;
-  links: Map<string, { webUrl: string; relationship: string }>;
+  links: Map<string, LinkInfo>;
   rows: number;
   unreadable: number;
   hasNext: boolean;
@@ -105,7 +120,12 @@ function parsePage(json: unknown): PageResult | { ok: false; cause: UnknownCause
   if (!conn) return { ok: false, cause: 'UPSTREAM' };
   if (!Array.isArray(conn.edges)) return { ok: false, cause: 'BAD_DATA' };
 
-  const links = new Map<string, { webUrl: string; relationship: string }>();
+  // Paging metadata must be present and well formed; otherwise we cannot tell whether rows are missing.
+  const pi = isObject(conn.pageInfo) ? conn.pageInfo : undefined;
+  const hasNext = pi?.hasNextPage;
+  if (!pi || typeof hasNext !== 'boolean') return { ok: false, cause: 'BAD_DATA' };
+
+  const links = new Map<string, LinkInfo>();
   let rows = 0;
   let unreadable = 0;
   for (const edge of conn.edges) {
@@ -116,24 +136,24 @@ function parsePage(json: unknown): PageResult | { ok: false; cause: UnknownCause
       continue;
     }
     rows++;
+    let valid = false;
     for (const col of columns) {
       if (!isObject(col) || col.key !== 'link') continue;
       const value = isObject(col.value) ? col.value : undefined;
       const d = value && isObject(value.data) ? value.data : undefined;
-      if (!d || !isNonEmptyString(d.id) || !isNonEmptyString(d.webUrl)) {
-        unreadable++;
-        continue;
-      }
-      links.set(d.id, { webUrl: d.webUrl, relationship: typeof d.relationship === 'string' ? d.relationship : '' });
+      if (!d || !isNonEmptyString(d.id) || !isNonEmptyString(d.webUrl)) continue;
+      const info: LinkInfo = { webUrl: d.webUrl, relationship: typeof d.relationship === 'string' ? d.relationship : '' };
+      if (!mergeLink(links, d.id, info)) return { ok: false, cause: 'CONFLICT' };
+      valid = true;
     }
+    if (!valid) unreadable++; // a row without a readable `link` column is not evidence of anything
   }
-  const pi = isObject(conn.pageInfo) ? conn.pageInfo : {};
   return {
     ok: true,
     links,
     rows,
     unreadable,
-    hasNext: pi.hasNextPage === true,
+    hasNext,
     cursor: typeof pi.endCursor === 'string' && pi.endCursor ? pi.endCursor : null,
   };
 }
@@ -145,7 +165,7 @@ export async function resolveSopViaGraph(deps: GraphDeps): Promise<GraphResoluti
 
   const deadline = deps.deadlineMs ?? DEFAULT_DEADLINE_MS;
   const maxPages = deps.maxPages ?? MAX_PAGES;
-  const all = new Map<string, { webUrl: string; relationship: string }>();
+  const all = new Map<string, LinkInfo>();
   let rows = 0;
   let unreadable = 0;
   let after: string | null = null;
@@ -175,7 +195,7 @@ export async function resolveSopViaGraph(deps: GraphDeps): Promise<GraphResoluti
     }
     const parsed = parsePage(json);
     if (!parsed.ok) return parsed;
-    for (const [id, l] of parsed.links) all.set(id, l);
+    for (const [id, l] of parsed.links) if (!mergeLink(all, id, l)) return { ok: false, cause: 'CONFLICT' };
     rows += parsed.rows;
     unreadable += parsed.unreadable;
     if (!parsed.hasNext) break;

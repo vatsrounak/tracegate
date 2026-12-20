@@ -35,10 +35,10 @@ function unknown(area: Finding['area'], cause: UnknownCause, message: string): F
   return { code: 'UNABLE_TO_VERIFY', area, cause, message };
 }
 
-/** Latest by seq; ties broken by array order (later wins). */
+/** Latest by seq. Array order never decides: `decodeLedger` rejects duplicate sequence numbers. */
 function latest<T extends { seq: number }>(items: T[]): T | undefined {
   let best: T | undefined;
-  for (const it of items) if (!best || it.seq >= best.seq) best = it;
+  for (const it of items) if (!best || it.seq > best.seq) best = it;
   return best;
 }
 

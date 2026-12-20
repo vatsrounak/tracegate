@@ -17,7 +17,6 @@ import type { Step } from '../core/lifecycle';
 import { createPage, getPageSnapshot, listSpaces, updatePage } from '../integrations/confluence';
 import {
   addSopRemoteLink,
-  classifyProbe,
   createCompanyManagedProject,
   createIssue,
   getIssueStatus,
@@ -130,11 +129,14 @@ async function inspect(deps: Deps, doc: TenantStoreDoc): Promise<Pick<SetupModel
       projectId: r.projectId,
       issueTypeId: r.changeIssueTypeId,
       toStatusId: r.approvedStatusId,
+      extensionAri: deps.validatorExtensionAri(),
+      ...(r.approveTransitionId ? { transitionId: r.approveTransitionId } : {}),
     });
     workflow = i.state;
     workflowSource = i.source;
   }
-  if (workflow !== 'CONFIGURED' && doc.scenario.workflowProbe?.blocked) {
+  // An older probe result only stands in when live inspection could not tell. A live MISSING wins.
+  if (workflow === 'UNKNOWN' && doc.scenario.workflowProbe?.blocked) {
     workflow = 'PROBE_CONFIRMED';
     workflowSource = 'NEGATIVE_PROBE';
   }
@@ -507,6 +509,7 @@ export async function resumeScenario(deps: Deps, actor: Actor, _p: { requestId: 
   if (doc.scenario.phase === 'SEEDING') {
     doc = await runSeed(deps, actor, doc);
   } else if ((doc.scenario.phase === 'RESETTING' || doc.scenario.phase === 'RECOVERY') && doc.ledger) {
+    if (!isResetOwner(doc, actor.accountId)) return fromFailure('DENIED'); // reset recovery is owner-only too
     const cmd: Command = { requestId: `recover-${deps.newId()}`, generation: doc.scenario.generation, expectedSeq: doc.ledger.seq };
     const resetting: TenantStoreDoc =
       doc.scenario.phase === 'RESETTING' ? doc : { scenario: { ...doc.scenario, phase: 'RESETTING', step: 'resetting' }, ledger: doc.ledger };
@@ -527,9 +530,14 @@ export async function resumeScenario(deps: Deps, actor: Actor, _p: { requestId: 
 }
 
 // ---------------------------------------------------------------------------------------------
-// checkSetup (workflows API inspection, then a guarded negative probe)
+// checkSetup (strictly read-only workflow inspection)
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * Inspect the workflow through the Jira workflows API only. This never transitions an issue: the
+ * "Check approval gate" button must not be able to approve real work. The one write it may make is
+ * dropping a stored negative-probe result that live inspection now contradicts (state MISSING).
+ */
 export async function checkSetup(deps: Deps, actor: Actor): Promise<RpcResult<SetupModel>> {
   const loaded = await loadDoc(deps, actor.cloudId);
   if (!loaded.ok) return unavailable();
@@ -537,39 +545,13 @@ export async function checkSetup(deps: Deps, actor: Actor): Promise<RpcResult<Se
   if (!doc) return ok(await setupModel(deps, actor, null, false));
 
   const insp = await inspect(deps, doc).catch((): Awaited<ReturnType<typeof inspect>> => ({ workflow: 'UNKNOWN' }));
-  const r = doc.scenario.resources;
-  if (insp.workflow !== 'CONFIGURED' && doc.scenario.phase === 'READY' && r.changeId && r.approveTransitionId) {
-    const next = await probe(deps, doc, r.changeId, r.approveTransitionId);
-    if (next) doc = next;
+  if (insp.workflow === 'MISSING' && doc.scenario.workflowProbe) {
+    const { workflowProbe: _stale, ...scenario } = doc.scenario;
+    const next: TenantStoreDoc = { scenario, ledger: doc.ledger };
+    const saved = await deps.store.save(doc.scenario.cloudId, next, fenceOf(doc)).catch(() => undefined);
+    if (saved?.ok) doc = next;
   }
   return ok(await setupModel(deps, actor, doc, true));
-}
-
-/**
- * Attempt the Approve transition while the evidence is known to be blocking. Only a rejection that
- * carries the TraceGate prefix confirms the validator. If the transition unexpectedly succeeds the
- * validator is missing, so the change is reopened immediately. Never runs when the evaluation would pass.
- */
-async function probe(deps: Deps, doc: TenantStoreDoc, changeId: ID, approveId: ID): Promise<TenantStoreDoc | undefined> {
-  const ev = await evaluateDoc(deps, { cloudId: doc.scenario.cloudId, issueId: changeId, surface: 'PANEL' }, doc);
-  if (!ev.managed || ev.evaluation.allow) return undefined;
-  const status = await getIssueStatus(deps.jiraUser, changeId);
-  if (!status.ok || status.value.statusName !== 'In Review') return undefined;
-
-  const result = await transitionIssue(deps.jiraUser, changeId, approveId);
-  const verdict = classifyProbe(result);
-  if (result.ok && doc.scenario.resources.reopenTransitionId) {
-    await transitionIssue(deps.jiraUser, changeId, doc.scenario.resources.reopenTransitionId);
-  }
-  const next: TenantStoreDoc = {
-    scenario: {
-      ...doc.scenario,
-      workflowProbe: { transitionId: approveId, at: deps.now(), blocked: verdict.state === 'PROBE_CONFIRMED' },
-    },
-    ledger: doc.ledger,
-  };
-  const saved = await deps.store.save(doc.scenario.cloudId, next, fenceOf(doc));
-  return saved.ok ? next : undefined;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -637,11 +619,15 @@ async function performReset(deps: Deps, actor: Actor, resetting: TenantStoreDoc,
   return { ok: true, value: done.doc };
 }
 
+/** Reset rewrites the shared SOP and clears the evidence, so only the seed owner (who also owns the SOP) may run it. */
+export const isResetOwner = (doc: TenantStoreDoc, accountId: ID): boolean => !!accountId && doc.scenario.ownerId === accountId;
+
 export async function resetScenario(deps: Deps, actor: Actor, cmd: Command): Promise<RpcResult<PanelModel>> {
   const loaded = await loadDoc(deps, actor.cloudId);
   if (!loaded.ok) return unavailable();
   const doc = loaded.value;
   if (!doc?.ledger || !actor.issueId || doc.scenario.resources.changeId !== actor.issueId) return fromFailure('DENIED');
+  if (!isResetOwner(doc, actor.accountId)) return fromFailure('DENIED');
 
   const begun = beginReset(doc, cmd);
   if (!begun.ok) return fromFailure(begun.error);

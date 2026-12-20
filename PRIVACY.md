@@ -14,7 +14,7 @@ TraceGate accesses only the Atlassian Cloud data required to evaluate change-con
 
 - **Jira (`read:jira-work`, `write:jira-work`, `manage:jira-configuration`):** Reads and updates the seeded Change and Verification work items, issue properties (`tracegate.revision`), remote links, and the configured `In Review -> Approved` workflow validator.
 - **Confluence (`read:page:confluence`, `write:page:confluence`, `read:space:confluence`):** Reads live SOP page metadata (page ID, title, version number, version timestamp, and page owner account ID) and creates/updates the seeded demo SOP page during setup or reset.
-- **Atlassian Teamwork Graph (`read:graph:issue:jira`, `read:graph:issue-remote-link:jira`, `read:graph:page:confluence`):** Resolves the linked SOP for a Jira Change work item in the Issue Panel and Rovo Reviewer using Atlassian's native Teamwork Graph API.
+- **Atlassian Teamwork Graph (`read:graph:issue:jira`, `read:graph:issue-remote-link:jira`):** Resolves the linked SOP for a Jira Change work item in the Issue Panel and Rovo Reviewer using Atlassian's native Teamwork Graph API.
 - **Forge Storage (`storage:app`):** Stores the tenant-scoped scenario state and evidence ledger (verification run records, SOP impact attestations, reviewer Atlassian account IDs, and timestamps) in Atlassian Forge Key-Value Storage (`tg1:<cloudId>:state`).
 - **Rovo Agent (`TraceGate Reviewer`):** Operates strictly read-only (`GET` actions) to explain the current evidence verdict and generate text-only remediation drafts. It does not mutate Jira or Confluence data.
 
@@ -32,9 +32,10 @@ Runtime logs emitted to Forge are limited to non-sensitive diagnostic metadata (
 
 ## 5. Data Retention and Deletion
 
-- Evidence ledger records remain in your site's isolated Forge Key-Value Storage for as long as the app is installed.
-- Clicking **Reset Scenario** clears and resets the demo ledger state for the active scenario.
-- Uninstalling TraceGate from your Atlassian site revokes all app access to Jira, Confluence, and Teamwork Graph, and Atlassian removes app-managed Forge storage in accordance with Atlassian's Forge data lifecycle policy.
+- Verification runs and SOP impact reviews are stored in your site's isolated Forge Key-Value Storage for as long as the app is installed.
+- Clicking **Reset Scenario** clears the stored verification runs and reviews and starts a new ledger for the demo scenario.
+- The seeded Jira project, work items, and Confluence SOP page live in your own Atlassian site, not in TraceGate storage. Reset does not delete them, and uninstalling TraceGate does not remove them.
+- Uninstalling TraceGate from your Atlassian site revokes all app access to Jira, Confluence, and Teamwork Graph. Under Atlassian's Forge hosted-storage lifecycle, storage for an uninstalled app is retained for 28 days and then removed.
 
 ## 6. Changes and Contact
 

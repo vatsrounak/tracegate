@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react';
 import type { LinkMode, UnknownCause } from '../shared/contracts';
 
-export type Tone = 'ok' | 'bad' | 'warn' | 'neutral';
+import type { Tone } from './panel-logic';
+
+export type { Tone };
 
 const GLYPH: Record<Tone, string> = { ok: '✓', bad: '✕', warn: '!', neutral: '•' };
 

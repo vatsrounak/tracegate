@@ -18,14 +18,16 @@ Use this skill when the user is on, or asks about, a Jira change work item that 
    - **Verification**: the last test result, and the revision and build it tested.
    - **SOP impact review**: the live SOP version, and the revision and SOP version of the last impact review.
    - **Smallest next step** for each blocker.
-4. If the user wants work items for the gaps, call `tracegate-draft` with `area` set to `verification` or `attestation`, one area per call. Show the draft. The draft has a stable key, so asking again returns the same draft; it is text only and creates nothing.
+4. If the user wants work items for the gaps, call `tracegate-draft` with `area` set to `verification` or `attestation`, one area per call. Same work item rule as step 1. Show the draft. The draft has a stable key, so asking again returns the same draft; it is text only and creates nothing.
+   - When a draft is returned, print its `key` verbatim on its own line as `Draft key: <key>`.
+   - If the result is `null`, say that area is not currently blocked, so no draft is needed. Do not invent a draft.
 
 ## Reading the verdict
 
 - `PASS`: all evidence matches the active revision and live SOP version.
 - `BLOCKED_STALE_VERIFICATION` or `BLOCKED_MISSING_VERIFICATION` or `BLOCKED_FAILED_VERIFICATION`: the test evidence is for an older revision, absent, or failed.
 - `BLOCKED_STALE_ATTESTATION` or `BLOCKED_MISSING_ATTESTATION`: the SOP owner's impact review is for an older revision or SOP version, or absent. A title or body edit in Confluence does not count as a review.
-- `UNABLE_TO_VERIFY`: TraceGate could not read a dependency (link, Confluence page, Jira data). Approval is blocked. Say that the evidence could not be read; do not call it stale.
+- `UNABLE_TO_VERIFY`: TraceGate Reviewer could not read a dependency (link, Confluence page, Jira data). Approval is blocked. Say that the evidence could not be read; do not call it stale. This is the Reviewer's reading of the evidence, not Jira's native workflow validator decision. The validator evaluates again when someone presses Approve and also blocks when evidence cannot be read; never state what Jira decided unless the user told you.
 
 ## Limits
 

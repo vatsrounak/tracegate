@@ -211,6 +211,8 @@ export interface PanelModel {
   evaluation: Evaluation;
   canVerify: boolean;
   canAttest: boolean;
+  /** True only for the scenario seed owner (who also owns the SOP). Reset is destructive and owner-only. */
+  canReset: boolean;
   /** Optional seeded scenario note shown next to live Confluence metadata. */
   scenarioNote?: string;
 }
@@ -280,7 +282,8 @@ export interface AgentActions {
       lastTest?: VerificationRun;
       lastReview?: ImpactAttestation;
       page?: ConfluenceSnapshot;
-      panelUrl: string;
+      /** Omitted when the site base URL or the work item key is unknown. */
+      panelUrl?: string;
     },
   ];
   draftRemediation: [{ issueKey: string; area: 'verification' | 'attestation' }, Draft | null];
