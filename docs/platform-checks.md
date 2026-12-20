@@ -1,0 +1,106 @@
+# TraceGate — Wave 0 Platform Checks
+
+> Owner: `lead`. Captured 2026-12-20 (IST) on demo site `one-atlas-h0r8q.atlassian.net`.
+> Sources: Atlassian Forge MCP (`search-forge-docs`, `forge-app-manifest-guide`, `get-api-required-scopes`, `fetch-api-operation`) plus live calls on the dev site.
+> Tenant IDs, tokens and page bodies are intentionally omitted.
+
+## 1. Pinned toolchain
+
+| Item | Version | Note |
+| :--- | :--- | :--- |
+| Node (local) | 24.24.0 | meets `>= 24.22.1` |
+| Forge CLI | 16.2.0 | `non-interactive = on` |
+| Forge runtime | `nodejs24.x`, arm64, 256 MB | MCP lists `nodejs26.x` (recommended), `nodejs24.x`, `nodejs22.x`. We keep 24 to match local Node and CONTEXT.md. |
+| `@forge/api` | 8.6.1 | `asUser().requestTeamworkGraph(query, variables?, operationName?, extensions?, headers?)`; **not** on `asApp()` |
+| `@forge/kvs` | 2.1.5 | `kvs.get/set/delete`, `keyPolicy`, 128 KiB value / 500 B key limit (KVS secret docs) |
+| `@forge/resolver` | 2.0.2 | |
+| `@forge/bridge` | 7.5.1 | frontend `requestTeamworkGraph(query, variables)` runs as current user |
+| react / react-dom | 19.3.1 | |
+| vite / @vitejs/plugin-react | 8.4.4 / 6.3.1 | |
+| vitest | 5.1.2 | |
+| typescript | 5.9.3 | TS 7 exists, but the Forge CLI bundles with ts-loader; stay on 5.x |
+
+App: `ari:cloud:ecosystem::app/4133af81-6261-4d8d-a703-742e0a9ef2db` in Developer Space `tracegate`. Development environment installed in Jira and Confluence on the demo site.
+
+## 2. Verified manifest schemas (MCP + `forge lint` clean)
+
+- `jira:issuePanel` (Custom UI): requires `key`, `title`, `icon`, `resource`; `resolver.function`; optional `viewportSize`. Custom UI `resources[].path` must be a **directory** (we use `src/frontend/dist`). `resources[].key` max 23 chars.
+- `jira:adminPage` (Custom UI): `key`, `title`, `resource`, `resolver`. No top-level `route`.
+- `jira:workflowValidator` (Preview), function-backed: `key`, `name`, `description`, `function` (mutually exclusive with `expression`). Optional `projectTypes` (default `['company-managed']`).
+- `webtrigger`: `key`, `function` (Wave 0 dev driver only; must be removed before production).
+- `rovo:agent` / `rovo:skill` / `action`: not used in Wave 0. Note: `app.rovo` metadata is **required** when a manifest defines `rovo:skill` or `rovo:mcp`. Re-verify full schema in Wave 2.4.
+
+## 3. Verified scopes
+
+| Call | Scope (from `get-api-required-scopes`) |
+| :--- | :--- |
+| `GET /wiki/api/v2/pages/{id}` | `read:page:confluence` |
+| `POST /wiki/api/v2/pages`, `PUT /wiki/api/v2/pages/{id}` | `write:page:confluence` |
+| `POST /rest/api/3/issue/{key}/remotelink` | `write:jira-work` |
+| `GET /rest/api/3/workflow/rule/config` | `manage:jira-configuration` |
+| `POST /rest/api/3/workflows` (bulk read), `/workflows/create`, `/workflows/capabilities` | `manage:jira-configuration` |
+| `POST /rest/api/3/project` | `manage:jira-configuration` |
+| Forge KVS | `storage:app` |
+| TWG `JiraWorkItem` / `JiraWorkItemRemoteLink` / `ConfluencePage` | `read:graph:issue:jira` / `read:graph:issue-remote-link:jira` / `read:graph:page:confluence` |
+
+TWG scopes are per object type, including intermediate hops. A missing scope returns **success with empty rows**, not an error. Installing TWG-scoped apps requires an org admin.
+
+## 4. Verified API contracts
+
+### Confluence v2 `GET /wiki/api/v2/pages/{id}`
+- Fields: `id`, `title`, `spaceId`, `ownerId` (nullable), `authorId`, `version.number` (int32), `version.createdAt` (ISO `YYYY-MM-DDTHH:mm:ss.sssZ`), `version.authorId`, `_links.webui`.
+- Errors: 404 covers both "not found" and "no permission".
+- **Live:** created page at v1. Title-only `PUT` with `version.number = 2` gave live `version.number = 2` and a new `version.createdAt` (read ~185 ms). Unknown page id gave **404** (→ `MISSING` → `UNABLE_TO_VERIFY`).
+- Caveat: a page created via `asApp()` is owned by the **app account** (`ownerId` = app user). Wave 2 seeding must create the SOP **asUser** so that `ownerId === judgeAccountId`.
+
+### `jira:workflowValidator` function contract
+- Payload (observed live keys): `issue {id,key}`, `configuration`, `modifiedFields`, `context {cloudId}`, `user {accountId}`, `transition {from{id}, to{id}}`.
+- Return: `{ result: boolean, errorMessage?: string }`. When `result: false`, Jira returns HTTP 400 with `errorMessages: [errorMessage]` to REST callers.
+- Inside the validator, `api.asUser().requestTeamworkGraph(...)` failed with `NEEDS_AUTHENTICATION_ERR` on app-initiated transitions. `api.asApp().requestJira` → 200.
+
+### Workflow rule attach & inspection
+- `GET /rest/api/3/workflows/capabilities?projectId&issueTypeId` lists our rule under `forgeRules`: `ruleKey: forge:expression-validator`, `id: ari:cloud:ecosystem::extension/<appId>/<envId>/static/tracegate-approve`. This is the same `ruleKey` for function-backed validators.
+- **Attach is automatable:** `POST /rest/api/3/workflows/create` (validated first via `/workflows/create/validation`) with transition `validators: [{ ruleKey: 'forge:expression-validator', parameters: { key: <extension ARI>, config: '{}' } }]`, then `POST /rest/api/3/workflowscheme` + `PUT /rest/api/3/workflowscheme/project`. No manual Jira UI click was needed.
+- **Inspection:** `GET /rest/api/3/workflow/rule/config?types=validator&workflowNames=...` returned the workflow with `validators: []`, so it does **not** list Forge function validators. Use `POST /rest/api/3/workflows` (`projectAndIssueTypes`) instead: it returns the transition's validators with `ruleKey` + `parameters.key` (verified). Spec R1.3 / design §5 / T18 should switch to this endpoint, with the negative probe as backup.
+- Environment ID is part of the extension ARI. Production and development need separate attachments.
+
+### Teamwork Graph
+- Raw `cypherQuery` is unavailable to new apps. Use curated fields or persisted queries.
+- No curated field covers Jira work item → remote link / Confluence page (catalog: `jiraWorkItemHierarchy`, `jiraWorkItemDevelopmentArtifacts`, `confluencePageOwners`, ...).
+- **Persisted query** registration: TWG Labs UI or `POST https://<site>/gateway/api/twg/cypher-queries` `{appId, name, cypher, paramsSchema}`. Requires an **app contributor user identity**. About 1 min propagation (`QUERY_NOT_FOUND` until then). Execute via `customQuery(queryKey, queryParams, first<=25)`. Only the owning app can execute it.
+- Chosen traversal: `MATCH (item:JiraWorkItem {ari: $id})-[:jira_work_item_links_jira_work_item_remote_link]->(link:JiraWorkItemRemoteLink) RETURN link`. `JiraWorkItemRemoteLink` fields: `id`, `title`, `webUrl`, `relationship`.
+- Execution errors arrive as **HTTP 200** with `data.customQuery = null` and `errors[].extensions.code`. These must map to `UNABLE_TO_VERIFY`.
+- **Auth constraint:** TWG is **user-context only** ("Forge apps can't call the Teamwork Graph API as the app"). This conflicts with design §1, which assumes the validator runs the same TWG lookup. See §6.
+
+## 5. Live Go/No-Go results
+
+### Check B — `jira:workflowValidator` on a Company-managed project: **PASS**
+- Project `TGS` (company-managed `software`, classic) with custom workflow `TraceGate Spike Workflow (TGS)`: `In Review (10001) --Approve(11)--> Approved (10022)`, `Reopen(21)` back.
+- KVS spike ledger `{requiredRev: 4, evidenceRev: 3}` → `POST /issue/TGS-1/transitions {id:11}` → **HTTP 400** `"TraceGate: evidence is for Rev 3, but this change requires Rev 4."` Status stayed `In Review`.
+- Set `evidenceRev: 4` → same transition → **HTTP 204**, status `Approved`.
+- Reopen + Rev 3 → blocked again (twice).
+- Validator latency (in-function, includes 1 KVS read, 2 diagnostic calls, 2 KVS writes): **cold 730 ms**, warm 389 / 279 / 197 ms. End-to-end blocked transition REST round trip 563–2268 ms (first call cold).
+- Pending (human): the same block confirmed by clicking Approve in the Jira UI.
+
+### Check A — TWG + Confluence + fail-closed: **PARTIAL**
+- Confluence live metadata: **PASS** (§4).
+- Title edit increments live version: **PASS** (v1 → v2, new `createdAt`).
+- Missing page fails closed: **PASS** at the adapter level (404). Removed-link / removed-scope cases are reproduced in Wave 1 adapter tests T08/T09.
+- Jira REST remote link resolution: **PASS** (`GET /issue/TGS-1/remotelink` returns the controlled link with page URL; page id parsable).
+- TWG link resolution: **PENDING**. It needs (1) a human contributor to register the persisted query, and (2) a user-context call from the issue panel resolver (`probe`).
+
+## 6. `linkMode` decision
+
+**Locked: Hybrid `linkMode` (Wave 1).**
+
+- `jira:issuePanel` and Rovo (`asUser`) resolve the SOP with `requestTeamworkGraph` and the persisted query `MATCH (item:JiraWorkItem {ari: $id})-[:jira_work_item_links_jira_work_item_remote_link]->(link:JiraWorkItemRemoteLink) RETURN link`. The query key comes from the `TWG_QUERY_KEY` environment variable. `SopLink.mode = 'TEAMWORK_GRAPH'`.
+- The panel falls back to the Jira remote link **only** when the scenario is explicitly configured with `linkMode = 'JIRA_REMOTE_LINK_FALLBACK'`. In `TEAMWORK_GRAPH` scenarios, a Teamwork Graph failure is `UNABLE_TO_VERIFY`, never a silent fallback.
+- `jira:workflowValidator` (`asApp`) cannot call Teamwork Graph. It resolves the same controlled Jira remote link (`SopLink.mode = 'JIRA_REMOTE_LINK_FALLBACK'`) plus live Confluence v2 metadata and requires the page id to equal `ledger.active.expectedPageId`. A mismatch, missing link or any error is `UNABLE_TO_VERIFY` (`allow: false`).
+- Workflow validator attachment is inspected with `POST /rest/api/3/workflows` (`projectAndIssueTypes`) per section 4, with the negative transition probe as backup (`WorkflowCheckSource`).
+- The seeder creates the Confluence SOP `asUser()` so `ownerId === judgeAccountId`.
+- Contract additions: `EvalInput.surface` (`PANEL | VALIDATOR | ROVO`), `SetupModel.workflowSource`, `ScenarioState.seedRequest`, `PanelModel.scenarioNote`.
+- The persisted-query live probe (TWG link resolution from the panel) is still pending a human contributor registering the query.
+
+## 7. Dev-site resources created by the spike (for cleanup)
+
+Developer Space `tracegate`, app `tracegate` (envs: development/staging/production), Jira project `TGS` (id 10201), workflow `TraceGate Spike Workflow (TGS)`, workflow scheme 10202, issue `TGS-1`, remote link 10102, Confluence page 3670017 (personal space), webtrigger `spike-trigger` (dev only), encrypted env var `SPIKE_TOKEN` (development).

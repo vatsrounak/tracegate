@@ -1,0 +1,52 @@
+modules:
+  jira:issuePanel:
+    - key: tracegate-panel
+      title: TraceGate
+      icon: https://developer.atlassian.com/platform/forge/images/issue-panel-icon.svg
+      resource: ui
+      resolver:
+        function: spike-resolver
+      viewportSize: large
+  jira:adminPage:
+    - key: tracegate-setup
+      title: TraceGate Setup
+      resource: ui
+      resolver:
+        function: spike-resolver
+  jira:workflowValidator:
+    - key: tracegate-approve
+      name: TraceGate evidence gate
+      description: Blocks the transition unless revision-bound verification and SOP impact evidence match the active requirement revision.
+      function: spike-validator
+  # DEV-ONLY (Wave 0): remove before production deploy.
+  webtrigger:
+    - key: spike-trigger
+      function: spike-trigger-fn
+  function:
+    - key: spike-resolver
+      handler: server/spike.handler
+    - key: spike-validator
+      handler: server/spike.validate
+    - key: spike-trigger-fn
+      handler: server/spike.trigger
+resources:
+  - key: ui
+    path: src/frontend/dist
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-work
+    - write:jira-work
+    - manage:jira-configuration
+    - read:page:confluence
+    - write:page:confluence
+    - read:space:confluence
+    - read:graph:issue:jira
+    - read:graph:issue-remote-link:jira
+    - read:graph:page:confluence
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/4133af81-6261-4d8d-a703-742e0a9ef2db
