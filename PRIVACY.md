@@ -1,0 +1,41 @@
+# Privacy Policy — TraceGate
+
+**Effective Date:** December 20, 2026  
+**Developer:** Rounak Vats  
+**Contact:** rounakvats01@gmail.com
+
+## 1. Overview
+
+TraceGate is an Atlassian Forge application that enforces revision-bound verification and procedure (SOP) impact evidence on Jira approval transitions. TraceGate runs entirely on Atlassian's Forge infrastructure ("Runs on Atlassian") and does not transmit customer data to any external servers, databases, or third-party AI APIs.
+
+## 2. Data Accessed and Processed
+
+TraceGate accesses only the Atlassian Cloud data required to evaluate change-control evidence and run the seeded demo scenario, strictly within the scopes declared in `manifest.yml`:
+
+- **Jira (`read:jira-work`, `write:jira-work`, `manage:jira-configuration`):** Reads and updates the seeded Change and Verification work items, issue properties (`tracegate.revision`), remote links, and the configured `In Review -> Approved` workflow validator.
+- **Confluence (`read:page:confluence`, `write:page:confluence`, `read:space:confluence`):** Reads live SOP page metadata (page ID, title, version number, version timestamp, and page owner account ID) and creates/updates the seeded demo SOP page during setup or reset.
+- **Atlassian Teamwork Graph (`read:graph:issue:jira`, `read:graph:issue-remote-link:jira`, `read:graph:page:confluence`):** Resolves the linked SOP for a Jira Change work item in the Issue Panel and Rovo Reviewer using Atlassian's native Teamwork Graph API.
+- **Forge Storage (`storage:app`):** Stores the tenant-scoped scenario state and evidence ledger (verification run records, SOP impact attestations, reviewer Atlassian account IDs, and timestamps) in Atlassian Forge Key-Value Storage (`tg1:<cloudId>:state`).
+- **Rovo Agent (`TraceGate Reviewer`):** Operates strictly read-only (`GET` actions) to explain the current evidence verdict and generate text-only remediation drafts. It does not mutate Jira or Confluence data.
+
+## 3. No External Egress or Third-Party Sharing
+
+TraceGate declares **no external fetch permissions** in `manifest.yml`. All computation and storage occur inside Atlassian's cloud environment:
+
+- No customer data leaves Atlassian Cloud.
+- No external analytics, telemetry, advertising SDKs, or external LLM APIs are used.
+- No personal data is sold, rented, or shared with third parties.
+
+## 4. Logging
+
+Runtime logs emitted to Forge are limited to non-sensitive diagnostic metadata (verdict codes, reason codes, and reset timing metrics). Issue descriptions, Confluence page content, rationales, and user names are not logged.
+
+## 5. Data Retention and Deletion
+
+- Evidence ledger records remain in your site's isolated Forge Key-Value Storage for as long as the app is installed.
+- Clicking **Reset Scenario** clears and resets the demo ledger state for the active scenario.
+- Uninstalling TraceGate from your Atlassian site revokes all app access to Jira, Confluence, and Teamwork Graph, and Atlassian removes app-managed Forge storage in accordance with Atlassian's Forge data lifecycle policy.
+
+## 6. Changes and Contact
+
+Updates to this Privacy Policy will be published in this repository. For privacy questions or data inquiries, contact **rounakvats01@gmail.com**.
