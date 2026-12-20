@@ -30,6 +30,8 @@ export function Setup() {
   const [spaceId, setSpaceId] = useState('');
   const [manualSpace, setManualSpace] = useState(false);
   const [projectKey, setProjectKey] = useState('');
+  const [replacementKey, setReplacementKey] = useState('');
+  const replacementAttempt = useRef<{ key: string; seq: number; id: string } | null>(null);
   const ticket = useRef(0);
   // One request id per seed attempt, so a double click is de-duplicated by the server.
   const seedId = useRef<string | null>(null);
@@ -76,7 +78,7 @@ export function Setup() {
     if (r.ok) seedId.current = null;
     // A resolver call is time-boxed, so a long seed comes back still SEEDING. Keep resuming a few times.
     let last = r;
-    for (let i = 0; i < 4 && last.ok && last.data.phase === 'SEEDING' && !last.data.instructions.includes('Last problem'); i++) {
+    for (let i = 0; i < 4 && last.ok && last.data.phase === 'SEEDING' && !last.data.projectKeyCollision && !last.data.instructions.includes('Last problem'); i++) {
       setBusy('resume');
       last = await call('resume', { requestId: newRequestId() });
       take(n, last);
@@ -85,9 +87,29 @@ export function Setup() {
   };
 
   const resume = async () => {
+    const collision = model?.projectKeyCollision;
+    const key = replacementKey.trim().toUpperCase();
+    if (collision && (!collision.canReplace || !key || key === collision.key)) return;
     const n = ++ticket.current;
     setBusy('resume');
-    take(n, await call('resume', { requestId: newRequestId() }));
+    if (collision) {
+      const seq = collision.expectedSeq;
+      if (replacementAttempt.current?.key !== key || replacementAttempt.current.seq !== seq) {
+        replacementAttempt.current = { key, seq, id: newRequestId() };
+      }
+      const result = await call('resume', {
+        requestId: replacementAttempt.current.id,
+        replacement: { projectKey: key, expectedSeq: seq },
+      });
+      if (!result.ok && result.error === 'CONFLICT') {
+        await load();
+        return;
+      }
+      take(n, result);
+      if (result.ok) setReplacementKey('');
+    } else {
+      take(n, await call('resume', { requestId: newRequestId() }));
+    }
     setBusy(null);
   };
 
@@ -232,7 +254,26 @@ export function Setup() {
         </form>
       )}
 
-      {canResume && (
+      {model.projectKeyCollision?.canReplace && (
+        <form className="row row-single form" onSubmit={(e) => { e.preventDefault(); void resume(); }}>
+          <label className="field" htmlFor="replacement-key">New Jira project key</label>
+          <input id="replacement-key" value={replacementKey} onChange={(e) => setReplacementKey(e.target.value.toUpperCase())}
+            required pattern="[A-Z][A-Z0-9]{1,9}" maxLength={10} autoComplete="off"
+            title="Use 2–10 uppercase letters or digits, starting with a letter." />
+          <div>
+            <button type="submit" className="btn btn-primary"
+              disabled={busy !== null || !replacementKey || replacementKey === model.projectKeyCollision.key}>
+              {busy === 'resume' ? 'Resuming…' : 'Resume with new key'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {model.projectKeyCollision && (
+        <button type="button" className="btn" onClick={() => void load()} disabled={busy !== null}>Refresh setup</button>
+      )}
+
+      {canResume && !model.projectKeyCollision && (
         <section className="row row-single">
           <h3 className="row-title">Setup did not finish</h3>
           <p className="small">Resume continues from the last completed step and never creates duplicates.</p>
@@ -244,7 +285,7 @@ export function Setup() {
         </section>
       )}
 
-      {needsWorkflow && model.phase !== 'EMPTY' && (
+      {needsWorkflow && model.phase !== 'EMPTY' && !model.projectKeyCollision && (
         <section className="row row-single" aria-labelledby="attach">
           <h3 id="attach" className="row-title">Attach the approval gate (about one minute)</h3>
           <ol className="steps small">
@@ -258,7 +299,7 @@ export function Setup() {
         </section>
       )}
 
-      {model.phase !== 'EMPTY' && (
+      {model.phase !== 'EMPTY' && !model.projectKeyCollision && (
         <div>
           <button type="button" className="btn" onClick={() => void check()} disabled={busy !== null}>
             {busy === 'check' ? 'Checking…' : 'Check approval gate'}

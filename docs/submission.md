@@ -29,7 +29,7 @@ One Atlassian account can run the whole loop.
 - **Rovo:** `rovo:agent`, `rovo:skill` and two `GET` actions (`explain`, `draftRemediation`).
 - **State:** one Forge KVS document per tenant with generation, sequence and request-id idempotency.
 - The Forge code makes no LLM calls, uses no external paid APIs, and uses no expiring credentials.
-- 221 unit tests. Production G1–G6 were verified on a cold second site installed via the production Forge Sharing link (Setup auto-attach, Teamwork Graph link resolution, initial block, title-edit trap, Rev 4 approval, and reset with automatic status refresh). Rovo G7 was verified on a Rovo-enabled development site only.
+- 225 unit tests. Production G1–G6 were verified on a cold second site installed via the production Forge Sharing link (Setup auto-attach, Teamwork Graph link resolution, initial block, title-edit trap, Rev 4 approval, and reset with automatic status refresh). Rovo G7 was verified on a Rovo-enabled development site only.
 
 ## Challenges
 

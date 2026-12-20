@@ -206,11 +206,15 @@ export interface SeedParams {
   projectKey?: string;
 }
 
+export function seedFingerprint(spaceId: ID, projectKey?: string): string {
+  return fingerprint('seed', { spaceId, projectKey: projectKey ?? null });
+}
+
 export function startSeed(doc: TenantStoreDoc | null, p: SeedParams): Step {
   if (!isNonEmpty(p.requestId) || !isNonEmpty(p.spaceId) || !isNonEmpty(p.cloudId) || !isNonEmpty(p.ownerId)) {
     return fail('INVALID', 'requestId, spaceId, cloudId and ownerId are required.');
   }
-  const fp = fingerprint('seed', { spaceId: p.spaceId, projectKey: p.projectKey ?? null });
+  const fp = seedFingerprint(p.spaceId, p.projectKey);
   if (doc && doc.scenario.phase !== 'EMPTY') {
     const prior = doc.scenario.seedRequest;
     if (prior?.requestId === p.requestId) {

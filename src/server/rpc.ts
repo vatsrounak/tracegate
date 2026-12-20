@@ -19,6 +19,7 @@ import { conflict, denied, fromFailure, invalid, ok, unavailable } from './resul
 import { checkSetup, getSetup, resetScenario, resumeScenario, seedScenario } from './scenario';
 
 const id = (v: unknown): v is string => isNonEmpty(v) && v.length <= 128;
+const isProjectKey = (v: unknown): v is string => typeof v === 'string' && /^[A-Z][A-Z0-9]{1,9}$/.test(v);
 
 export function decodeCommand(p: unknown): Command | undefined {
   if (!isObject(p)) return undefined;
@@ -81,12 +82,20 @@ export function createRpc(deps: Deps): Rpc {
         return invalid();
       }
       const key = payload.projectKey;
-      if (key !== undefined && !(typeof key === 'string' && /^[A-Z][A-Z0-9]{1,9}$/.test(key))) return invalid();
+      if (key !== undefined && !isProjectKey(key)) return invalid();
       return seedScenario(deps, actor, { requestId: payload.requestId, spaceId: payload.spaceId, ...(key ? { projectKey: key } : {}) });
     },
 
     async resume(actor, payload) {
       if (!isObject(payload) || !id(payload.requestId)) return invalid();
+      const replacement = payload.replacement;
+      if (replacement !== undefined) {
+        if (!isObject(replacement) || !isProjectKey(replacement.projectKey) || !isNonNegInt(replacement.expectedSeq)) return invalid();
+        return resumeScenario(deps, actor, {
+          requestId: payload.requestId,
+          replacement: { projectKey: replacement.projectKey, expectedSeq: replacement.expectedSeq },
+        });
+      }
       return resumeScenario(deps, actor, { requestId: payload.requestId });
     },
 

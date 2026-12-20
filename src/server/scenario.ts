@@ -12,7 +12,7 @@
  * clean baseline version vN (seeded Rev 3 review at v(N-1)), then write `generation + 1` in one document.
  * The page is never deleted or recreated.
  */
-import { baselineLedger, beginReset, advanceSeed, completeReset, completeSeed, markRecovery, startSeed } from '../core/lifecycle';
+import { baselineLedger, beginReset, advanceSeed, completeReset, completeSeed, markRecovery, seedFingerprint, startSeed } from '../core/lifecycle';
 import type { Step } from '../core/lifecycle';
 import { createPage, getPageSnapshot, listSpaces, updatePage } from '../integrations/confluence';
 import {
@@ -35,6 +35,7 @@ import type {
   Read,
   RequirementRevision,
   Resources,
+  RPC,
   RpcResult,
   SetupModel,
   TenantStoreDoc,
@@ -42,8 +43,8 @@ import type {
 } from '../shared/contracts';
 import { fenceOf, type Actor, type Deps } from './deps';
 import { buildPanel, evaluateDoc } from './evaluation';
-import { ensureWorkflow, ensureWorkflowScheme, findIssueByLabel, findIssueType, getProject, linkIssues, withSeedDiagnostics } from './jira-setup';
-import { conflict, fromFailure, invalid, ok, projectKeyInUse, unavailable } from './result';
+import { ensureWorkflow, ensureWorkflowScheme, findIssueByLabel, findIssueType, getProject, linkIssues, withSeedDiagnostics, type ProjectInfo } from './jira-setup';
+import { conflict, denied, fromFailure, invalid, ok, projectKeyInUse, unavailable } from './result';
 import { BASELINE_REVIEWED_VERSION, SEEDED_PAGE_VERSION, SOP_BASE_TITLE, findPageByTitle, sopBody } from './sop';
 
 export const DEFAULT_PROJECT_KEY = 'TGDEMO';
@@ -96,6 +97,19 @@ async function loadDoc(deps: Deps, cloudId: ID): Promise<Read<TenantStoreDoc | n
 // ---------------------------------------------------------------------------------------------
 
 type WorkflowState = SetupModel['workflow'];
+
+const projectMarker = (scenarioId: ID): string => `TraceGate demo scenario ${scenarioId}.`;
+
+function ownsProject(project: ProjectInfo, doc: TenantStoreDoc): boolean {
+  return project.classic && project.description.includes(projectMarker(doc.scenario.scenarioId));
+}
+
+async function projectKeyCollision(deps: Deps, doc: TenantStoreDoc): Promise<Read<boolean>> {
+  const { phase, step, resources } = doc.scenario;
+  if (phase !== 'SEEDING' || step !== 'start' || resources.projectId) return { ok: true, value: false };
+  const found = await getProject(deps.jiraUser, resources.projectKey ?? DEFAULT_PROJECT_KEY);
+  return found.ok ? { ok: true, value: !!found.value && !ownsProject(found.value, doc) } : found;
+}
 
 function instructionsFor(doc: TenantStoreDoc | null, workflow: WorkflowState): string {
   const phase = doc?.scenario.phase ?? 'EMPTY';
@@ -165,6 +179,19 @@ async function setupModel(deps: Deps, actor: Actor, doc: TenantStoreDoc | null, 
   }
   const changeKey = doc?.scenario.resources.changeKey;
   const base = siteBase(actor);
+  let collision: SetupModel['projectKeyCollision'];
+  let instructions = instructionsFor(doc, insp.workflow);
+  if (doc && phase === 'SEEDING') {
+    const occupied = await projectKeyCollision(deps, doc);
+    if (occupied.ok && occupied.value) {
+      const key = doc.scenario.resources.projectKey ?? DEFAULT_PROJECT_KEY;
+      const canReplace = doc.scenario.ownerId === actor.accountId;
+      collision = { key, canReplace, expectedSeq: doc.scenario.seq };
+      instructions = `Another Jira project uses ${key}. ` + (canReplace
+        ? 'Choose an unused key to continue setup in the same Confluence space.'
+        : 'Ask the person who started setup to choose an unused key.');
+    }
+  }
   return {
     phase,
     linkMode,
@@ -172,7 +199,8 @@ async function setupModel(deps: Deps, actor: Actor, doc: TenantStoreDoc | null, 
     ...(insp.workflowSource ? { workflowSource: insp.workflowSource } : {}),
     step: doc?.scenario.step ?? 'none',
     ...(changeKey && base ? { changeUrl: `${base}/browse/${changeKey}` } : {}),
-    instructions: instructionsFor(doc, insp.workflow),
+    instructions,
+    ...(collision ? { projectKeyCollision: collision } : {}),
     ...(spaces ? { spaces } : {}),
   };
 }
@@ -210,9 +238,6 @@ async function commit(run: Run, step: string, resources: Resources = {}): Promis
   run.doc = adv.doc;
 }
 
-/** Ownership marker written into the Jira project description at creation time. */
-const projectMarker = (scenarioId: ID): string => `TraceGate demo scenario ${scenarioId}.`;
-
 async function stepProject(run: Run): Promise<void> {
   const { deps, actor } = run;
   const jira = withSeedDiagnostics('stepProject', deps.jiraUser);
@@ -225,7 +250,7 @@ async function stepProject(run: Run): Promise<void> {
       // A recorded projectId normally proves ownership. After an interrupted run (project created, save
       // failed) the only proof is the scenario marker written in the create request. Anything else that
       // occupies the key belongs to someone else: never adopt it or assign the demo workflow scheme to it.
-      if (!existing.classic || !existing.description.includes(marker)) throw new Stop('SETUP');
+      if (!ownsProject(existing, run.doc)) throw new Stop('SETUP');
       await commit(run, 'project', { projectId: existing.id, projectKey: existing.key });
     } else {
       const made = need(
@@ -520,10 +545,43 @@ export async function seedScenario(
 }
 
 /** `resume`: continue an interrupted seed, or finish an interrupted reset. */
-export async function resumeScenario(deps: Deps, actor: Actor, _p: { requestId: ID }): Promise<RpcResult<SetupModel>> {
+export async function resumeScenario(deps: Deps, actor: Actor, p: RPC['resume'][0]): Promise<RpcResult<SetupModel>> {
   const loaded = await loadDoc(deps, actor.cloudId);
   if (!loaded.ok) return unavailable();
   let doc = loaded.value;
+  if (p.replacement) {
+    if (!doc) return conflict();
+    const { scenario } = doc;
+    if (scenario.ownerId !== actor.accountId) return denied();
+    if (!scenario.resources.spaceId) return conflict();
+    const { projectKey, expectedSeq } = p.replacement;
+    const fingerprint = seedFingerprint(scenario.resources.spaceId, projectKey);
+    if (scenario.seedRequest?.requestId === p.requestId) {
+      return scenario.seedRequest.fingerprint === fingerprint
+        ? ok(await setupModel(deps, actor, doc, false)) : conflict();
+    }
+    if (scenario.seq !== expectedSeq) return conflict();
+    const occupied = await projectKeyCollision(deps, doc);
+    if (!occupied.ok) return unavailable();
+    if (!occupied.value) return conflict();
+    if (projectKey === (scenario.resources.projectKey ?? DEFAULT_PROJECT_KEY)) return projectKeyInUse();
+    const candidate = await getProject(deps.jiraUser, projectKey);
+    if (!candidate.ok) return unavailable();
+    if (candidate.value) return projectKeyInUse();
+    const updated: TenantStoreDoc = {
+      ...doc,
+      scenario: {
+        ...scenario,
+        resources: { ...scenario.resources, projectKey },
+        seedRequest: { requestId: p.requestId, fingerprint },
+        seq: scenario.seq + 1,
+        lastError: undefined,
+      },
+    };
+    const saved = await deps.store.save(actor.cloudId, updated, fenceOf(doc));
+    if (!saved.ok) return saved.cause === 'CONFLICT' ? conflict() : unavailable();
+    doc = updated;
+  }
   if (!doc) return ok(await setupModel(deps, actor, null, false));
   if (doc.scenario.phase === 'SEEDING') {
     doc = await runSeed(deps, actor, doc);

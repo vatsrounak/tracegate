@@ -233,6 +233,7 @@ export interface SetupModel {
   step: string;
   changeUrl?: string;
   instructions: string;
+  projectKeyCollision?: { key: string; canReplace: boolean; expectedSeq: number };
   /** Confluence spaces the setup user can see (only filled while the scenario is not seeded yet). */
   spaces?: ConfluenceSpaceOption[];
 }
@@ -263,7 +264,7 @@ export type Empty = Record<string, never>;
 export interface RPC {
   getSetup: [Empty, SetupModel];
   seed: [{ requestId: ID; spaceId: ID; projectKey?: string }, SetupModel];
-  resume: [{ requestId: ID }, SetupModel];
+  resume: [{ requestId: ID; replacement?: { projectKey: string; expectedSeq: number } }, SetupModel];
   getPanel: [Empty, PanelModel];
   runVerification: [Command, PanelModel];
   attest: [AttestCommand, PanelModel];

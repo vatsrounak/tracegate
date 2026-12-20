@@ -27,6 +27,6 @@ export const errorText: Record<string, string> = {
   CONFLICT: 'The evidence changed while you were looking. The view was reloaded; please review and retry.',
   INVALID: 'That request was not valid. Check the fields and try again.',
   PROJECT_KEY_IN_USE:
-    'That Jira project key already exists on this site and TraceGate did not create it. Choose an unused project key (for example TGDEMO2) and press Seed demo again.',
+    'That Jira project key is already in use on this site. Choose an unused key, such as TGDEMO2, and try again.',
   UNAVAILABLE: 'TraceGate could not reach the server. Try again in a moment.',
 };

@@ -131,7 +131,7 @@ describe('P1 workflow attachment uses the exact extension ARI', () => {
 });
 
 describe('P1 resumed seed never adopts an unrelated project', () => {
-  it('refuses a key that became occupied while no projectId is recorded', async () => {
+  async function interruptedSeed() {
     const world = new World();
     const deps = makeDeps(world);
     const rpc = createRpc(deps);
@@ -142,9 +142,15 @@ describe('P1 resumed seed never adopts an unrelated project', () => {
 
     // Someone else takes the key before the resume. It is even a valid classic project.
     world.projects.set('TGDEMO', { id: '77', key: 'TGDEMO', style: 'classic' });
-    const resumed = data(await rpc.resume(actorFor(world), { requestId: uid() }));
+    const actor = actorFor(world);
+    return { rpc, actor, world, deps };
+  }
+
+  it('refuses a key that became occupied while no projectId is recorded', async () => {
+    const { rpc, actor, world, deps } = await interruptedSeed();
+    const resumed = data(await rpc.resume(actor, { requestId: uid() }));
     expect(resumed.phase).toBe('SEEDING');
-    expect(resumed.instructions).toContain('Last problem');
+    expect(resumed.projectKeyCollision).toEqual({ key: 'TGDEMO', expectedSeq: 0, canReplace: true });
 
     const doc = await loadDocOf(deps, world);
     expect(doc.scenario.resources.projectId).toBeUndefined();
@@ -153,6 +159,81 @@ describe('P1 resumed seed never adopts an unrelated project', () => {
     expect(world.schemes).toHaveLength(0);
     expect(world.projectScheme.size).toBe(0);
     expect(world.issues).toHaveLength(0);
+  });
+
+  it('lets the seed owner resume with an unused key after reopening Setup and safely replay the request', async () => {
+    const { rpc, actor, world, deps } = await interruptedSeed();
+    const before = await loadDocOf(deps, world);
+    const collision = data(await rpc.getSetup(actor, {})).projectKeyCollision!;
+    const replacement = { projectKey: 'TGALT', expectedSeq: collision.expectedSeq };
+    const request = { requestId: uid(), replacement };
+    expect(data(await rpc.resume(actor, request)).phase).toBe('READY');
+    const after = await loadDocOf(deps, world);
+    expect(after.scenario).toMatchObject({
+      scenarioId: before.scenario.scenarioId, ownerId: actor.accountId, linkMode: before.scenario.linkMode,
+      resources: { projectKey: 'TGALT', projectId: world.projects.get('TGALT')!.id, spaceId: '100' },
+    });
+    expect([...world.pages.values()].map((page) => page.spaceId)).toEqual(['100']);
+    const creates = world.calls.filter((call) => call === 'POST /rest/api/3/project').length;
+    expect(creates).toBe(2); // first attempt failed, replacement succeeded
+    expect(data(await rpc.resume(actor, request)).phase).toBe('READY');
+    expect(data(await rpc.seed(actor, { requestId: request.requestId, projectKey: 'TGALT', spaceId: '100' })).phase).toBe('READY');
+    expect(await rpc.resume(actor, { ...request, replacement: { ...replacement, projectKey: 'OTHER' } })).toMatchObject({ error: 'CONFLICT' });
+    expect(await rpc.resume(actor, { requestId: uid(), replacement: { projectKey: 'OTHER', expectedSeq: after.scenario.seq } })).toMatchObject({ error: 'CONFLICT' });
+    expect(world.calls.filter((call) => call === 'POST /rest/api/3/project')).toHaveLength(creates);
+    expect(world.projects.size).toBe(2);
+    expect(world.projects.get('TGDEMO')).toEqual({ id: '77', key: 'TGDEMO', style: 'classic' });
+    expect(world.projectScheme.has('77')).toBe(false);
+  });
+
+  it('rejects non-owners, invalid keys and occupied replacements without changing the saved seed', async () => {
+    const { rpc, actor, world, deps } = await interruptedSeed();
+    const before = deps.store.raw(world.cloudId);
+    const other = actorFor(world, undefined, 'another-account');
+    expect(data(await rpc.getSetup(other, {})).projectKeyCollision?.canReplace).toBe(false);
+    const request = { requestId: uid(), replacement: { projectKey: 'TGALT', expectedSeq: 0 } };
+    expect(await rpc.resume(other, request)).toMatchObject({ error: 'DENIED' });
+    expect(await rpc.resume(actor, { ...request, replacement: { projectKey: 'bad key', expectedSeq: 0 } })).toMatchObject({ error: 'INVALID' });
+    expect(await rpc.resume(actor, { ...request, replacement: { projectKey: 'TGDEMO', expectedSeq: 0 } })).toMatchObject({ reason: 'PROJECT_KEY_IN_USE' });
+    world.fault(/^GET \/rest\/api\/3\/project\/TGALT$/, { status: 503 });
+    expect(await rpc.resume(actor, request)).toMatchObject({ error: 'UNAVAILABLE' });
+    world.projects.set('TGALT', { id: '78', key: 'TGALT', style: 'classic' });
+    expect(await rpc.resume(actor, request)).toMatchObject({ reason: 'PROJECT_KEY_IN_USE' });
+    expect(deps.store.raw(world.cloudId)).toBe(before);
+    expect(world.projectScheme.size).toBe(0);
+  });
+
+  it('rechecks the old key before saving and leaves an owned project for normal Resume', async () => {
+    const { rpc, actor, world, deps } = await interruptedSeed();
+    const doc = await loadDocOf(deps, world);
+    const collision = data(await rpc.getSetup(actor, {})).projectKeyCollision!;
+    const request = { requestId: uid(), replacement: { projectKey: 'TGALT', expectedSeq: collision.expectedSeq } };
+    world.projects.delete(collision.key);
+    expect(await rpc.resume(actor, request)).toMatchObject({ error: 'CONFLICT' });
+    world.projects.set(collision.key, { id: '79', key: collision.key, style: 'classic',
+      description: `TraceGate demo scenario ${doc.scenario.scenarioId}.` });
+    expect(await rpc.resume(actor, request)).toMatchObject({ error: 'CONFLICT' });
+    expect(data(await rpc.getSetup(actor, {})).projectKeyCollision).toBeUndefined();
+    expect(data(await rpc.resume(actor, { requestId: uid() })).phase).toBe('READY');
+    expect((await loadDocOf(deps, world)).scenario.resources.projectId).toBe('79');
+    expect(world.projects.has('TGALT')).toBe(false);
+  });
+
+  it('ignores a stale replacement after the first replacement also becomes occupied', async () => {
+    const { rpc, actor, world, deps } = await interruptedSeed();
+    world.fault(/^POST \/rest\/api\/3\/project$/, { status: 500 });
+    const replace = (key: string, seq: number) => rpc.resume(actor, {
+      requestId: uid(), replacement: { projectKey: key, expectedSeq: seq },
+    });
+    expect(data(await replace('TGALT', 0)).phase).toBe('SEEDING');
+    world.projects.set('TGALT', { id: '78', key: 'TGALT', style: 'classic' });
+    const next = data(await rpc.getSetup(actor, {})).projectKeyCollision!;
+    expect(next).toEqual({ key: 'TGALT', expectedSeq: 1, canReplace: true });
+    expect(await replace('STALE', 0)).toMatchObject({ error: 'CONFLICT' });
+    expect((await loadDocOf(deps, world)).scenario.resources.projectKey).toBe('TGALT');
+    expect(data(await replace('TGFINAL', next.expectedSeq)).phase).toBe('READY');
+    expect(world.projects.has('STALE')).toBe(false);
+    expect([...world.projectScheme.keys()]).toEqual([world.projects.get('TGFINAL')!.id]);
   });
 
   it('recovers its own project after the projectId save failed, without creating a second one', async () => {
