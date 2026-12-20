@@ -13,7 +13,6 @@ import { createRpc, type Rpc } from '../../src/server/rpc';
 import { SOP_BASE_TITLE } from '../../src/server/sop';
 import { validateWith } from '../../src/server/validator';
 import type { PanelModel, RpcResult, SetupModel } from '../../src/shared/contracts';
-import { fetchValidatorAri } from '../../src/server/jira-setup';
 import { World, actorFor, loadDocOf, makeDeps } from './fakes';
 
 let seq = 0;
@@ -750,20 +749,6 @@ describe('checkSetup (validator attachment)', () => {
 });
 
 describe('validator ARI', () => {
-  it('prefers the id Jira lists in workflows/capabilities, ignoring other rules', async () => {
-    const world = new World();
-    const good = 'ari:cloud:ecosystem::extension/app/env/static/tracegate-approve';
-    const caps = async () => ({
-      status: 200,
-      text: async () =>
-        JSON.stringify({ forgeRules: [{ id: 'ari:cloud:ecosystem::extension/app/env/static/other' }, { id: good }] }),
-    });
-    expect(await fetchValidatorAri(caps, { projectId: '1', issueTypeId: '2', moduleKey: 'tracegate-approve' })).toEqual({ ok: true, value: good });
-    const none = async () => ({ status: 200, text: async () => JSON.stringify({ forgeRules: [] }) });
-    expect(await fetchValidatorAri(none, { projectId: '1', issueTypeId: '2', moduleKey: 'tracegate-approve' })).toEqual({ ok: false, cause: 'MISSING' });
-    expect(world.calls).toEqual([]);
-  });
-
   it('logs only the verdict and reason code', async () => {
     const c = await setup();
     const logs: unknown[][] = [];

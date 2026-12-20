@@ -42,7 +42,7 @@ import type {
 } from '../shared/contracts';
 import { fenceOf, type Actor, type Deps } from './deps';
 import { buildPanel, evaluateDoc } from './evaluation';
-import { ensureWorkflow, ensureWorkflowScheme, fetchValidatorAri, findIssueByLabel, findIssueType, getProject, linkIssues, withSeedDiagnostics } from './jira-setup';
+import { ensureWorkflow, ensureWorkflowScheme, findIssueByLabel, findIssueType, getProject, linkIssues, withSeedDiagnostics } from './jira-setup';
 import { conflict, fromFailure, invalid, ok, projectKeyInUse, unavailable } from './result';
 import { BASELINE_REVIEWED_VERSION, SEEDED_PAGE_VERSION, SOP_BASE_TITLE, findPageByTitle, sopBody } from './sop';
 
@@ -120,28 +120,20 @@ function instructionsFor(doc: TenantStoreDoc | null, workflow: WorkflowState): s
   return `The demo is seeded, but the TraceGate approval gate is not confirmed on the In Review to Approved transition. Attach it as described below, then press Check approval gate.${link}`;
 }
 
-/**
- * The validator extension ARI used for both attachment and inspection. The exact app-context ARI wins.
- * Only when it is unavailable do we fall back to Jira's capability list, and then only an unambiguous
- * single match is accepted (AMBIGUOUS / MISSING otherwise).
- */
-async function resolveValidatorAri(deps: Deps, p: { projectId: ID; issueTypeId: ID }): Promise<Read<string>> {
-  const exact = deps.validatorExtensionAri();
-  if (exact) return { ok: true, value: exact };
-  return fetchValidatorAri(deps.jiraUser, { ...p, moduleKey: 'tracegate-approve' });
-}
-
 async function inspect(deps: Deps, doc: TenantStoreDoc): Promise<Pick<SetupModel, 'workflow' | 'workflowSource'>> {
   const r = doc.scenario.resources;
   let workflow: WorkflowState = 'UNKNOWN';
   let workflowSource: SetupModel['workflowSource'];
+  // Only the app's own trusted extension ARI can identify our validator. Without it the identity is
+  // unknown: neither a suffix-matched capability nor an older stored probe may stand in for it.
+  const trusted = deps.validatorExtensionAri();
+  if (!trusted) return { workflow: 'UNKNOWN' };
   if (r.projectId && r.changeIssueTypeId && r.approvedStatusId) {
-    const ari = await resolveValidatorAri(deps, { projectId: r.projectId, issueTypeId: r.changeIssueTypeId });
     const i = await inspectWorkflowValidator(deps.jiraUser, {
       projectId: r.projectId,
       issueTypeId: r.changeIssueTypeId,
       toStatusId: r.approvedStatusId,
-      extensionAri: ari.ok ? ari.value : undefined,
+      extensionAri: trusted,
       ...(r.approveTransitionId ? { transitionId: r.approveTransitionId } : {}),
     });
     workflow = i.state;
@@ -218,18 +210,29 @@ async function commit(run: Run, step: string, resources: Resources = {}): Promis
   run.doc = adv.doc;
 }
 
+/** Ownership marker written into the Jira project description at creation time. */
+const projectMarker = (scenarioId: ID): string => `TraceGate demo scenario ${scenarioId}.`;
+
 async function stepProject(run: Run): Promise<void> {
   const { deps, actor } = run;
   const jira = withSeedDiagnostics('stepProject', deps.jiraUser);
   if (!res(run).projectId) {
     checkBudget(run);
     const key = res(run).projectKey ?? DEFAULT_PROJECT_KEY;
+    const marker = projectMarker(run.doc.scenario.scenarioId);
     const existing = need(await getProject(jira, key));
-    // Only a recorded projectId proves TraceGate created the project. A key that is occupied while no
-    // projectId is stored belongs to someone else: never adopt it or assign the demo workflow scheme to it.
-    if (existing) throw new Stop('SETUP');
-    const made = need(await createCompanyManagedProject(jira, { key, name: 'TraceGate Demo', leadAccountId: actor.accountId }));
-    await commit(run, 'project', { projectId: made.id, projectKey: made.key });
+    if (existing) {
+      // A recorded projectId normally proves ownership. After an interrupted run (project created, save
+      // failed) the only proof is the scenario marker written in the create request. Anything else that
+      // occupies the key belongs to someone else: never adopt it or assign the demo workflow scheme to it.
+      if (!existing.classic || !existing.description.includes(marker)) throw new Stop('SETUP');
+      await commit(run, 'project', { projectId: existing.id, projectKey: existing.key });
+    } else {
+      const made = need(
+        await createCompanyManagedProject(jira, { key, name: 'TraceGate Demo', leadAccountId: actor.accountId, description: marker }),
+      );
+      await commit(run, 'project', { projectId: made.id, projectKey: made.key });
+    }
   }
   if (!res(run).changeIssueTypeId) {
     checkBudget(run);
@@ -242,9 +245,8 @@ async function stepWorkflow(run: Run): Promise<void> {
   const { deps } = run;
   if (res(run).approvedStatusId) return;
   checkBudget(run);
-  const resolved = await resolveValidatorAri(deps, { projectId: res(run).projectId!, issueTypeId: res(run).changeIssueTypeId! });
-  if (!resolved.ok) throw new Stop(resolved.cause === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'SETUP');
-  const ari = resolved.value;
+  const ari = deps.validatorExtensionAri();
+  if (!ari) throw new Stop('SETUP');
   const key = res(run).projectKey!;
   const workflowName = `TraceGate Workflow (${key})`;
   const ids = need(await ensureWorkflow(deps.jiraUser, { name: workflowName, validatorExtensionAri: ari }));

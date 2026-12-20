@@ -94,30 +94,39 @@ describe('P1 workflow attachment uses the exact extension ARI', () => {
     expect(approveKey(world)).toBe(EXACT);
   });
 
-  it('without an app-context ARI, an ambiguous capability list fails closed and creates no workflow', async () => {
+  it('exact app-context match attaches the validator, reaches READY and inspects as CONFIGURED', async () => {
     const world = new World();
-    const deps = withCaps(
-      world,
-      ['ari:cloud:ecosystem::extension/app/env-a/static/tracegate-approve', 'ari:cloud:ecosystem::extension/app/env-b/static/tracegate-approve'],
-      { validatorExtensionAri: () => undefined },
-    );
-    const m = await seedAll(createRpc(deps), world);
-    expect(m.phase).toBe('SEEDING');
-    expect(m.instructions).toContain('Last problem');
-    expect((await loadDocOf(deps, world)).scenario.lastError).toBe('AMBIGUOUS');
-    expect(world.workflows).toHaveLength(0);
+    const rpc = createRpc(makeDeps(world));
+    expect((await seedAll(rpc, world)).phase).toBe('READY');
+    expect(approveKey(world)).toBe(EXACT);
+    expect(data(await rpc.checkSetup(actorFor(world), {}))).toMatchObject({ workflow: 'CONFIGURED', workflowSource: 'WORKFLOWS_API' });
   });
 
-  it('without an app-context ARI, a single unambiguous capability match is used', async () => {
+  it('without an app-context ARI, a lone foreign capability with the same module key creates no workflow', async () => {
     const world = new World();
-    const only = 'ari:cloud:ecosystem::extension/app/env-a/static/tracegate-approve';
-    const deps = withCaps(world, [only, only], { validatorExtensionAri: () => undefined });
+    const foreign = 'ari:cloud:ecosystem::extension/other-app/other-env/static/tracegate-approve';
+    const deps = withCaps(world, [foreign], { validatorExtensionAri: () => undefined });
     const rpc = createRpc(deps);
-    expect((await seedAll(rpc, world)).phase).toBe('READY');
-    expect(approveKey(world)).toBe(only);
-    // Inspection resolves the ARI the same way, so the attached fallback validator is confirmed.
-    const checked = data(await rpc.checkSetup(actorFor(world), {}));
-    expect(checked).toMatchObject({ workflow: 'CONFIGURED', workflowSource: 'WORKFLOWS_API' });
+    const m = await seedAll(rpc, world);
+    expect(m.phase).toBe('SEEDING');
+    expect((await loadDocOf(deps, world)).scenario.lastError).toBe('SETUP');
+    expect(world.workflows).toHaveLength(0);
+    expect(data(await rpc.checkSetup(actorFor(world), {})).workflow).toBe('UNKNOWN');
+  });
+
+  it('without an app-context ARI, an attached foreign suffix match and a historical probe both stay UNKNOWN', async () => {
+    const c = await ready();
+    const noIdentity = withCaps(c.world, [EXACT], { validatorExtensionAri: () => undefined, store: c.deps.store });
+    const rpc = createRpc(noIdentity);
+    expect(data(await rpc.checkSetup(actorFor(c.world), {})).workflow).toBe('UNKNOWN');
+
+    const doc = await loadDocOf(c.deps, c.world);
+    c.deps.store.poke(c.world.cloudId, {
+      scenario: { ...doc.scenario, workflowProbe: { transitionId: doc.scenario.resources.approveTransitionId!, at: '2026-12-01T00:00:00.000Z', blocked: true } },
+      ledger: doc.ledger,
+    });
+    expect(data(await rpc.checkSetup(actorFor(c.world), {}))).toMatchObject({ workflow: 'UNKNOWN' });
+    expect(data(await rpc.getSetup(actorFor(c.world), {})).workflow).toBe('UNKNOWN');
   });
 });
 
@@ -144,6 +153,53 @@ describe('P1 resumed seed never adopts an unrelated project', () => {
     expect(world.schemes).toHaveLength(0);
     expect(world.projectScheme.size).toBe(0);
     expect(world.issues).toHaveLength(0);
+  });
+
+  it('recovers its own project after the projectId save failed, without creating a second one', async () => {
+    const world = new World();
+    const deps = makeDeps(world);
+    const realSave = deps.store.save.bind(deps.store);
+    let failed = false;
+    deps.store.save = async (cloudId, doc, fence) => {
+      if (!failed && doc.scenario.resources.projectId) {
+        failed = true;
+        return { ok: false, cause: 'UPSTREAM' };
+      }
+      return realSave(cloudId, doc, fence);
+    };
+    const rpc = createRpc(deps);
+    const first = data(await rpc.seed(actorFor(world), { requestId: 'seed-1', spaceId: '100' }));
+    expect(first.phase).toBe('SEEDING');
+    expect(failed).toBe(true);
+    expect((await loadDocOf(deps, world)).scenario.resources.projectId).toBeUndefined();
+    expect(world.projects.size).toBe(1);
+
+    expect((await seedAll(rpc, world)).phase).toBe('READY');
+    const doc = await loadDocOf(deps, world);
+    expect(doc.scenario.resources.projectId).toBe(world.projects.get('TGDEMO')!.id);
+    expect(world.calls.filter((x) => x === 'POST /rest/api/3/project')).toHaveLength(1);
+    expect(world.projects.size).toBe(1);
+  });
+
+  it('refuses an occupied key whose description lacks this scenario marker or that is not classic', async () => {
+    for (const pr of [
+      { style: 'classic', description: 'TraceGate demo scenario some-other-scenario.' },
+      { style: 'next-gen', description: '__MARKER__' },
+    ]) {
+      const world = new World();
+      const deps = makeDeps(world);
+      const rpc = createRpc(deps);
+      world.fault(/^POST \/rest\/api\/3\/project$/, { status: 500 });
+      data(await rpc.seed(actorFor(world), { requestId: 'seed-1', spaceId: '100' }));
+      const id = (await loadDocOf(deps, world)).scenario.scenarioId;
+      world.projects.set('TGDEMO', { id: '77', key: 'TGDEMO', style: pr.style, description: pr.description.replace('__MARKER__', `TraceGate demo scenario ${id}.`) });
+      const resumed = data(await rpc.resume(actorFor(world), { requestId: uid() }));
+      expect(resumed.phase).toBe('SEEDING');
+      expect((await loadDocOf(deps, world)).scenario.resources.projectId).toBeUndefined();
+      expect(world.workflows).toHaveLength(0);
+      expect(world.schemes).toHaveLength(0);
+      expect(world.projectScheme.size).toBe(0);
+    }
   });
 });
 
@@ -238,6 +294,36 @@ describe('P1 denied reads withhold stored metadata (panel and Rovo explain)', ()
     c.world.fault(/^GET \/rest\/api\/3\/issue\/\d+\/properties\/tracegate\.revision$/, { status: 403, times: 50 });
     expect(await draftRemediationWith(c.deps, { ...rovo(c), area: 'verification' })).toMatchObject({ available: false });
     expect(await draftRemediationWith(c.deps, { ...rovo(c), area: 'attestation' })).toMatchObject({ available: false });
+  });
+});
+
+describe('P1 Rovo keeps unreadable stored state distinct from "no remediation needed"', () => {
+  it('a failed KVS read is unavailable for both areas and leaks nothing; a satisfied readable area is null', async () => {
+    const c = await ready();
+    const real = c.deps.store.load.bind(c.deps.store);
+    let down = true;
+    c.deps.store.load = async (cloudId) => (down ? { ok: false, cause: 'UPSTREAM' } : real(cloudId));
+    for (const area of ['verification', 'attestation'] as const) {
+      const r = await draftRemediationWith(c.deps, { ...rovo(c), area });
+      expect(r).toMatchObject({ available: false, message: expect.any(String) });
+      expect(Object.keys(r as object).sort()).toEqual(['available', 'message']);
+      expect(JSON.stringify(r)).not.toMatch(/DEMO-00|Rev \d|TGDEMO|v\d/);
+    }
+
+    // Storage back: satisfy verification, then that readable, unblocked area drafts nothing.
+    down = false;
+    const before = data(await c.rpc.getPanel(c.actor, {}));
+    expect(before.evaluation.findings.some((f) => f.area === 'verification')).toBe(true);
+    data(await c.rpc.runVerification(c.actor, { requestId: uid(), generation: before.generation, expectedSeq: before.ledgerSeq }));
+    const after = data(await c.rpc.getPanel(c.actor, {}));
+    expect(after.evaluation.findings.some((f) => f.area === 'verification')).toBe(false);
+    expect(await draftRemediationWith(c.deps, { ...rovo(c), area: 'verification' })).toBeNull();
+  });
+
+  it('an unmanaged issue on a readable store still returns null', async () => {
+    const c = await ready();
+    const other = { ...rovo(c), context: { ...rovo(c).context, jira: { issueId: '999999', issueKey: 'ZZ-1', url: `${c.world.site}/browse/ZZ-1` } }, issueKey: 'ZZ-1' };
+    expect(await draftRemediationWith(c.deps, { ...other, area: 'verification' })).toBeNull();
   });
 });
 

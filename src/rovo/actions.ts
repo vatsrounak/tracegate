@@ -75,6 +75,14 @@ async function resolveTarget(deps: Deps, payload: unknown): Promise<Read<Target>
 export function draftFor(ev: EvalResult, panel: PanelModel, area: Area): Draft | null | { available: false; message: string } {
   const changeId = ev.doc?.scenario.resources.changeId;
   const req = panel.requirement;
+  // A failed KVS read means we cannot tell whether this issue is managed or blocked: that is "evidence
+  // unavailable", never "no remediation needed".
+  if (ev.storeUnreadable) {
+    return {
+      available: false,
+      message: `TraceGate could not read its stored state with your permissions, so it cannot assess ${area === 'verification' ? 'verification' : 'the SOP impact review'} and no task can be drafted.`,
+    };
+  }
   if (ev.managed) {
     const needs: readonly string[] = area === 'verification' ? ['setup'] : ['setup', 'link'];
     if (panel.evaluation.findings.some((f) => f.code === 'UNABLE_TO_VERIFY' && needs.includes(f.area))) {

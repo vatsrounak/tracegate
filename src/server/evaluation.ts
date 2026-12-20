@@ -48,6 +48,8 @@ export interface EvalResult {
   doc: TenantStoreDoc | null;
   /** True when `issueId` is the controlled Change issue of a seeded scenario. */
   managed: boolean;
+  /** Set only when the KVS read itself failed (not when it succeeded and found nothing or another issue). */
+  storeUnreadable?: UnknownCause;
 }
 
 const unreadable = (cause: UnknownCause): { ok: false; cause: UnknownCause } => ({ ok: false, cause });
@@ -132,7 +134,13 @@ export async function evaluateDoc(
       page: unreadable(cause),
       jiraBaseline: unreadable(cause),
     };
-    return { input, evaluation: evaluate(input), doc: managed ? doc : null, managed: false };
+    return {
+      input,
+      evaluation: evaluate(input),
+      doc: managed ? doc : null,
+      managed: false,
+      ...(loadCause ? { storeUnreadable: loadCause } : {}),
+    };
   }
 
   const state = doc.scenario;

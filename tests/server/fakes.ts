@@ -53,7 +53,7 @@ export class World {
   clock = Date.parse('2026-12-20T10:00:00.000Z');
   private n = 10000;
 
-  projects = new Map<string, { id: string; key: string; style: string }>();
+  projects = new Map<string, { id: string; key: string; style: string; description?: string }>();
   issues: Issue[] = [];
   statuses: { id: string; name: string }[] = [];
   workflows: Json[] = [];
@@ -207,7 +207,7 @@ export class World {
       return pr ? res(200, pr) : res(404, {});
     }
     if (method === 'POST' && p === '/rest/api/3/project') {
-      const pr = { id: this.id(), key: body.key as string, style: 'classic' };
+      const pr = { id: this.id(), key: body.key as string, style: 'classic', description: (body.description as string | undefined) ?? '' };
       this.projects.set(pr.key, pr);
       return res(201, { id: pr.id, key: pr.key });
     }

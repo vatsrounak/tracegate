@@ -38,6 +38,8 @@ export interface ProjectInfo {
   key: string;
   /** True for company-managed (classic) projects, the only kind that runs Forge workflow validators. */
   classic: boolean;
+  /** Project description as returned by Jira (empty string when absent). */
+  description: string;
 }
 
 /** GET /rest/api/3/project/{key}. `ok: true, value: null` when the project does not exist. */
@@ -50,7 +52,7 @@ export async function getProject(http: HttpFn, key: string): Promise<Read<Projec
   if (!isObject(j) || (typeof id !== 'string' && typeof id !== 'number') || !isNonEmptyString(j.key)) {
     return { ok: false, cause: 'BAD_DATA' };
   }
-  return { ok: true, value: { id: String(id), key: j.key, classic: j.style === 'classic' } };
+  return { ok: true, value: { id: String(id), key: j.key, classic: j.style === 'classic', description: typeof j.description === 'string' ? j.description : '' } };
 }
 
 /** GET /rest/api/3/issuetype/project?projectId=... and pick an issue type by name. */
@@ -301,40 +303,4 @@ export async function linkIssues(http: HttpFn, fromKey: string, toKey: string): 
   } catch {
     return false;
   }
-}
-
-/**
- * The extension ARI Jira itself lists for our validator, from
- * GET /rest/api/3/workflows/capabilities (`forgeRules[].id`, proven live in Wave 0). Only an id that ends
- * in `/static/<moduleKey>` and has the extension ARI prefix is accepted.
- */
-export async function fetchValidatorAri(
-  http: HttpFn,
-  p: { projectId: ID; issueTypeId: ID; moduleKey: string },
-): Promise<Read<string>> {
-  http = withSeedDiagnostics('fetchValidatorAri', http);
-  const pid = safeId(p.projectId);
-  const tid = safeId(p.issueTypeId);
-  if (!pid || !tid) return { ok: false, cause: 'BAD_DATA' };
-  const res = await requestJson(http, `/rest/api/3/workflows/capabilities?projectId=${pid}&issueTypeId=${tid}`, {
-    headers: { Accept: 'application/json' },
-  });
-  if (!res.ok) return res;
-  const j = res.value.json;
-  const rules: unknown[] = isObject(j) && Array.isArray(j.forgeRules) ? j.forgeRules : [];
-  const hits = new Set<string>();
-  for (const r of rules) {
-    if (
-      isObject(r) &&
-      typeof r.id === 'string' &&
-      r.id.startsWith('ari:cloud:ecosystem::extension/') &&
-      r.id.endsWith(`/static/${p.moduleKey}`)
-    ) {
-      hits.add(r.id);
-    }
-  }
-  // Several environments or apps can list the same module key. Never guess between them.
-  if (hits.size > 1) return { ok: false, cause: 'AMBIGUOUS' };
-  const only = [...hits][0];
-  return only ? { ok: true, value: only } : { ok: false, cause: 'MISSING' };
 }

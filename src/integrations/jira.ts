@@ -310,7 +310,7 @@ export const CLASSIC_KANBAN_TEMPLATE = 'com.pyxis.greenhopper.jira:gh-simplified
 /** POST /rest/api/3/project (company-managed software). Requires Administer Jira. */
 export async function createCompanyManagedProject(
   http: HttpFn,
-  p: { key: string; name: string; leadAccountId: ID },
+  p: { key: string; name: string; leadAccountId: ID; description?: string },
 ): Promise<Read<{ id: ID; key: string }>> {
   if (!/^[A-Z][A-Z0-9]{1,9}$/.test(p.key)) return { ok: false, cause: 'BAD_DATA' };
   const res = await requestJson(
@@ -322,6 +322,7 @@ export async function createCompanyManagedProject(
       body: JSON.stringify({
         key: p.key,
         name: p.name,
+        ...(p.description ? { description: p.description } : {}),
         projectTypeKey: 'software',
         projectTemplateKey: CLASSIC_KANBAN_TEMPLATE,
         leadAccountId: p.leadAccountId,
