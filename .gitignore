@@ -6,6 +6,7 @@
 
 # Local scratch, checkpoints, and planning notes
 tmp/
+CONTEXT.md
 
 # Dependencies and build outputs
 node_modules/
