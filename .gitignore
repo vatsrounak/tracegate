@@ -1,0 +1,29 @@
+.kiro/
+
+# Forge local auth, tunnel, and build artifacts
+.forge/
+.forge-tunnel*
+
+# Local scratch, checkpoints, and planning notes
+tmp/
+
+# Dependencies and build outputs
+node_modules/
+dist/
+build/
+coverage/
+src/frontend/dist/
+
+# Environment and secrets
+.env
+.env.*
+*.pem
+*.key
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+.vscode/
+.idea/
