@@ -2,7 +2,7 @@
 
 **Category:** Apps for Specialized Industries
 **Bonuses:** Best apps with Teamwork Graph integration; Best Agents (Rovo / Assignable agents)
-**Install:** [INSERT FORGE SHARING LINK] · **Video:** [INSERT YOUTUBE LINK] · **Setup:** see `README.md`
+**Install:** [Install TraceGate (Jira + Confluence)](https://developer.atlassian.com/console/install/4133af81-6261-4d8d-a703-742e0a9ef2db?signature=AYABeLWJmj3VuMyGR%2BvdXgCgMrsAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBaynK8xQil3gC6xKAJ0IlUQAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDJDUxh2jPCBahLrysAIBEIA7TU%2BdFeGy%2By3jOYHMBSGh3qQuNcecatXlK5INHAD2iSWxl%2BKb4O2k2M6w0YkwDF0ar12AUK8OoStpDYAAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgFMToyRz%2BqQVOpXGuhF3IKEAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMDgtqtpGSeSgYcOZOAgEQgDvxxwkvz0e9zdr5qrA1wdeAwlYiyGRcEyQlbd18kVDWCYZmX2TE6R5%2BcRkjp2mUhRBwzazq4jw%2FV%2FTpFgAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAT037AVS8E2XVvhK2jakXxsAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAy94uCIS%2FZB%2FZ4impcCARCAO%2BvrNCttVW%2F9u%2BJrSuOmtAIeHSuYjFx8Nf6wxluHGtXbbP8df6p4FzNXH5amPRHCSiwVEo9WBltFS0pyAgAAAAAMAAAQAAAAAAAAAAAAAAAAANh8eWgQzrRSpPHtg7egVhf%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADIfYC0SZKAiDLf8VXQgtQsrVRdkbZ%2F%2BugwBtZfsQP%2FDhk9ecTLe26y8BgBw0YSUzMP9aiMDm5gsXzTB3CziqDG%2F9uA%3D&product=confluence&product=jira) · **Video:** [INSERT YOUTUBE LINK] · **Setup:** see `README.md`
 
 ## Inspiration
 
@@ -15,7 +15,7 @@ TraceGate puts a gate on Jira's native `In Review -> Approved` transition. The d
 - The panel shows both blockers beside the live Confluence version and timestamp.
 - Editing the SOP title raises the page version but does not clear the blocker. Jira still rejects Approve.
 - The reviewer runs a deterministic Rev 4 verification (DEMO-004, UTC offset including `+05:30`) and the SOP owner records an impact review for the live version.
-- Native Approve then succeeds. Reset restores the blocked state in under a second (650 to 994 ms on the live dev site).
+- Native Approve then succeeds. Reset restores the blocked state in under a second (858 ms on a cold production site, automatically refreshing Jira's status pill from `Approved` back to `In Review`).
 - A Rovo agent, TraceGate Reviewer, explains the block and drafts remediation tasks. It is read-only.
 
 One Atlassian account can run the whole loop.
@@ -28,15 +28,15 @@ One Atlassian account can run the whole loop.
 - **Rovo:** `rovo:agent`, `rovo:skill` and two `GET` actions (`explain`, `draftRemediation`).
 - **State:** one Forge KVS document per tenant with generation, sequence and request-id idempotency.
 - No Forge LLMs, no external paid APIs, no expiring credentials.
-- 156 unit tests. Live checks on a development site covered the block, the title-edit trap, Rev 4 approval, reset, and Rovo.
+- 199 unit tests. Verified live on both a Rovo-enabled dev site and a cold second site installed via the production Forge Sharing link (Setup auto-attach, Teamwork Graph link resolution, initial block, title-edit trap, Rev 4 approval, and sub-second reset with automatic status refresh).
 
 ## Challenges
 
 - Teamwork Graph is user-context only, so the app-context validator cannot use it. We split resolution by surface and kept fail-closed behavior on both.
 - A missing Teamwork Graph scope returns empty rows instead of an error. We treat empty or ambiguous results as `UNABLE_TO_VERIFY`.
 - Validator payloads arrived with numeric ids and varying context, which caused `BAD_PAYLOAD` until we normalised decoding.
-- Reset had to be fast. Reusing the same issue, SOP page and Graph link avoided re-indexing.
-- Jira's status pill did not refresh after reset. The panel now calls `view.refresh()` (build-verified; live re-check pending).
+- On a brand-new site without pre-existing `In Review`/`Approved` statuses, `POST /rest/api/3/workflows/create` required UUID `statusReference` values — caught and fixed during cold second-site production testing.
+- Reset had to be fast. Reusing the same issue, SOP page and Graph link avoided re-indexing, and calling `view.refresh()` after reset automatically flips Jira's status pill back to `In Review` (verified live on production v3.2.0 at 858 ms).
 
 ## What we're proud of
 
@@ -66,6 +66,6 @@ One Atlassian account can run the whole loop.
 | 2:20 to 2:50 | Owner impact review form: No change needed, type rationale, submit. Panel shows `READY TO APPROVE` | "The SOP owner, which is me on this one-account site, records an impact review of the live version for Rev 4." |
 | 2:50 to 3:05 | Click Approve. Status becomes Approved | "Same native button. Now it passes." |
 | 3:05 to 3:20 | Click Reset Scenario, confirm. Panel returns to BLOCKED; status returns to In Review | "Reset takes under a second and reuses the same issue, page and graph link." |
-| 3:20 to 3:40 | Open TraceGate Reviewer. Ask "Why am I blocked from approving this change?", then "Draft a task for the missing verification". Show the draft key | "A read-only Rovo agent explains the block and drafts the follow-up. It cannot approve, attest, or create issues." |
-| 3:40 to 3:52 | Panel footer `SOP linked via Teamwork Graph`, then an architecture slide: Teamwork Graph, fail-closed, pure core, read-only Rovo | "The SOP link comes from Teamwork Graph. Anything missing or unreadable fails closed. No LLM calls and no expiring keys." |
+| 3:20 to 3:40 | Open TraceGate Reviewer (best right after Rev 4 verification, or after Reset). Ask "Why am I blocked from approving this change?", then "Draft a task for the missing SOP impact review". Show the live SOP version and verbatim `Draft key` | "A read-only Rovo agent explains the block and drafts the follow-up with a deterministic draft key. It cannot approve, attest, or create issues." |
+| 3:40 to 3:52 | Panel footer `SOP linked via Teamwork Graph`, then an architecture slide: Teamwork Graph (Jira-to-SOP link discovery), Confluence REST (live version/owner), fail-closed validator, pure core, read-only Rovo | "Teamwork Graph discovers the Jira-to-SOP link, Confluence supplies live version and owner metadata, and anything missing or unreadable fails closed. No LLM calls and no expiring keys." |
 | 3:52 to 4:00 | Title card with install link and README | "TraceGate is a configured design-change control for regulated teams, not a clearance. Install it in five minutes from the link below." |

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { actorFromResolverContext, decodeValidatorPayload, isPageOwner } from '../../src/integrations/auth';
 import { createPage, decodePage, getPageSnapshot, updatePage } from '../../src/integrations/confluence';
 import { SOP_CYPHER, SOP_QUERY, issueAri, resolveSopViaGraph, type TwgRequest } from '../../src/integrations/graph';
+import { ensureWorkflow } from '../../src/server/jira-setup';
 import { requestJson, type HttpFn, type HttpResponse } from '../../src/integrations/http';
 import {
   buildWorkflowCreateBody,
@@ -361,6 +362,43 @@ describe('workflow validator inspection', () => {
   });
 });
 
+describe('workflow create body statuses', () => {
+  const ARI = 'ari:cloud:ecosystem::extension/app/env/static/tracegate-approve';
+  const base = { name: 'W', validatorExtensionAri: ARI };
+  it('preserves the category of an existing Approved status', () => {
+    const body = buildWorkflowCreateBody({
+      ...base,
+      inReview: { id: '10001', name: 'In Review', statusCategory: 'IN_PROGRESS' },
+      approved: { id: '10022', name: 'Approved', statusCategory: 'DONE' },
+    });
+    expect(body.statuses.find((x) => x.name === 'Approved')).toMatchObject({ id: '10022', statusCategory: 'DONE' });
+    expect(body.statuses.find((x) => x.name === 'In Review')!.statusCategory).toBe('IN_PROGRESS');
+  });
+  it('new statuses carry description and no id', async () => {
+    const calls: { path: string; body?: string }[] = [];
+    const http: HttpFn = async (path, init) => {
+      calls.push({ path, body: init?.body });
+      if (path.startsWith('/rest/api/3/workflows/search')) return res(200, { values: [] });
+      if (path.startsWith('/rest/api/3/statuses/search')) return res(200, { values: [] });
+      return res(400, { errorMessages: ['nope'] });
+    };
+    await ensureWorkflow(http, { name: 'W', validatorExtensionAri: ARI });
+    const create = calls.find((c) => c.path === '/rest/api/3/workflows/create')!;
+    const statuses = JSON.parse(create.body!).statuses as Record<string, unknown>[];
+    expect(statuses).toHaveLength(2);
+    for (const st of statuses) {
+      expect(st).not.toHaveProperty('id');
+      expect(st.statusReference).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+      expect(st.description).toBe('');
+    }
+    expect(statuses.map((x) => x.statusCategory)).toEqual(['IN_PROGRESS', 'DONE']);
+  });
+  it('diagnostic detail is capped at 200 chars', async () => {
+    const { errorDetail } = await import('../../src/server/jira-setup');
+    expect(errorDetail(JSON.stringify({ errorMessages: ['x'.repeat(500)] }))).toHaveLength(200);
+    expect(errorDetail('not json')).toBe('');
+  });
+});
 describe('auth helpers', () => {
   it('decodes trusted resolver context and rejects missing identity', () => {
     const ok = actorFromResolverContext({

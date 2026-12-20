@@ -7,11 +7,41 @@
  * (docs/platform-checks.md). Scopes: manage:jira-configuration, read:jira-work, write:jira-work.
  */
 import { isNonEmptyString, isObject, requestJson, safeId, type HttpFn } from '../integrations/http';
-import { buildWorkflowCreateBody } from '../integrations/jira';
+import { buildWorkflowCreateBody, type StatusCategory } from '../integrations/jira';
 import type { ID, Read } from '../shared/contracts';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json' };
 const KEY_RE = /^[A-Z][A-Z0-9]{1,9}$/;
+const DETAIL_MAX = 200;
+/** At most 200 chars of Jira's `errorMessages` / `errors` values. Never includes request data or headers. */
+export function errorDetail(text: string): string {
+  try {
+    const j: unknown = JSON.parse(text);
+    if (!isObject(j)) return '';
+    const parts: string[] = [];
+    if (Array.isArray(j.errorMessages)) for (const m of j.errorMessages) if (typeof m === 'string') parts.push(m);
+    if (isObject(j.errors)) for (const [k, v] of Object.entries(j.errors)) if (typeof v === 'string') parts.push(`${k}: ${v}`);
+    return parts.join('; ').slice(0, DETAIL_MAX);
+  } catch {
+    return '';
+  }
+}
+/** Wrap an HttpFn so every non-2xx response logs `TRACEGATE_SEED_ERROR { step, op, status, detail }`. */
+export function withSeedDiagnostics(step: string, http: HttpFn): HttpFn {
+  return async (path, init) => {
+    const res = await http(path, init);
+    if (res.status >= 200 && res.status < 300) return res;
+    let text = '';
+    try {
+      text = await res.text();
+    } catch {
+      /* ignore */
+    }
+    const op = `${init?.method ?? 'GET'} ${path.split('?')[0]?.replace(/\/\d+(?=\/|$)/g, '/{id}')}`;
+    console.log('TRACEGATE_SEED_ERROR', JSON.stringify({ step, op, status: res.status, detail: errorDetail(text) }));
+    return { status: res.status, text: async () => text };
+  };
+}
 
 export interface ProjectInfo {
   id: ID;
@@ -88,7 +118,12 @@ function idsFromWorkflow(wf: unknown, statuses: StatusRow[]): WorkflowIds | unde
   return { approvedStatusId: approved.id, approveTransitionId: approve.id, reopenTransitionId: reopen.id };
 }
 
-async function findStatusId(http: HttpFn, name: string): Promise<Read<ID | null>> {
+interface ExistingStatus {
+  id: ID;
+  statusCategory: StatusCategory;
+}
+const CATEGORIES: readonly string[] = ['TODO', 'IN_PROGRESS', 'DONE'];
+async function findStatus(http: HttpFn, name: string): Promise<Read<ExistingStatus | null>> {
   const res = await requestJson(
     http,
     `/rest/api/3/statuses/search?searchString=${encodeURIComponent(name)}&maxResults=50`,
@@ -103,7 +138,10 @@ async function findStatusId(http: HttpFn, name: string): Promise<Read<ID | null>
       isObject(s) && s.name === name && isNonEmptyString(s.id) && (!isObject(s.scope) || s.scope.type === 'GLOBAL'),
   );
   if (hit.length > 1) return { ok: false, cause: 'AMBIGUOUS' };
-  return { ok: true, value: hit[0] ? String(hit[0].id) : null };
+  const h = hit[0];
+  if (!h) return { ok: true, value: null };
+  const cat = typeof h.statusCategory === 'string' && CATEGORIES.includes(h.statusCategory) ? (h.statusCategory as StatusCategory) : 'IN_PROGRESS';
+  return { ok: true, value: { id: String(h.id), statusCategory: cat } };
 }
 
 /**
@@ -115,6 +153,7 @@ export async function ensureWorkflow(
   http: HttpFn,
   p: { name: string; validatorExtensionAri: string },
 ): Promise<Read<WorkflowIds>> {
+  http = withSeedDiagnostics('ensureWorkflow', http);
   const found = await requestJson(
     http,
     `/rest/api/3/workflows/search?queryString=${encodeURIComponent(p.name)}&expand=values.transitions`,
@@ -133,11 +172,19 @@ export async function ensureWorkflow(
     return { ok: false, cause: 'BAD_DATA' };
   }
 
-  const [inReviewId, approvedId] = await Promise.all([findStatusId(http, 'In Review'), findStatusId(http, 'Approved')]);
+  const [inReviewId, approvedId] = await Promise.all([findStatus(http, 'In Review'), findStatus(http, 'Approved')]);
   if (!inReviewId.ok) return inReviewId;
   if (!approvedId.ok) return approvedId;
-  const inReview = { id: inReviewId.value ?? 'tg-in-review', name: 'In Review' };
-  const approved = { id: approvedId.value ?? 'tg-approved', name: 'Approved' };
+  const inReview = {
+    id: inReviewId.value?.id ?? crypto.randomUUID(),
+    name: 'In Review',
+    statusCategory: inReviewId.value?.statusCategory ?? 'IN_PROGRESS',
+  };
+  const approved = {
+    id: approvedId.value?.id ?? crypto.randomUUID(),
+    name: 'Approved',
+    statusCategory: approvedId.value?.statusCategory ?? 'DONE',
+  };
   const body = buildWorkflowCreateBody({ name: p.name, inReview, approved, validatorExtensionAri: p.validatorExtensionAri });
   // A status that does not exist yet is created by this call: it must not carry an id.
   body.statuses = body.statuses.map((s) => {
@@ -164,6 +211,7 @@ export async function ensureWorkflowScheme(
   http: HttpFn,
   p: { projectId: ID; workflowName: string; schemeName: string },
 ): Promise<Read<null>> {
+  http = withSeedDiagnostics('ensureWorkflowScheme', http);
   const pid = safeId(p.projectId);
   if (!pid) return { ok: false, cause: 'BAD_DATA' };
 
@@ -274,6 +322,7 @@ export async function fetchValidatorAri(
   http: HttpFn,
   p: { projectId: ID; issueTypeId: ID; moduleKey: string },
 ): Promise<Read<string>> {
+  http = withSeedDiagnostics('fetchValidatorAri', http);
   const pid = safeId(p.projectId);
   const tid = safeId(p.issueTypeId);
   if (!pid || !tid) return { ok: false, cause: 'BAD_DATA' };

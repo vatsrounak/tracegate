@@ -167,3 +167,19 @@ Unit tests at this point: `156/156` (Vitest). Validator events were read with `f
 - `TWG_QUERY_KEY` copied to the `production` environment (value not logged; 36 characters). The production variable list shows the key.
 - `forge deploy -e production` succeeded (app version 2.0.0 in production; major versions are per environment). No production installation exists yet. Production needs the persisted Teamwork Graph query to be owned by this app ID (same app, so the key applies); verify on the second site.
 - Still open: Forge Sharing link, cold install on a second site, validator attach on production (the seeder builds the production extension ARI at runtime), and the unused development variable `SPIKE_TOKEN`.
+
+## 11. Cold second-site production verification (2026-12-20, production v3.2.0)
+
+Source: `tmp/prod-verification-report.md`. Fresh second site `tracegate-prod-verify.atlassian.net`, installed via the external Forge Sharing link on both Jira and Confluence (`version 3`, `Up-to-date`). Unit tests: `199/199` (Vitest).
+
+Cold-site testing caught one real platform requirement: on a fresh site where `In Review` and `Approved` do not yet exist, `POST /rest/api/3/workflows/create` requires UUID `statusReference` values for newly created statuses. Fixed in `v3.2.0` (`crypto.randomUUID()`), after which all production gates passed:
+
+| Gate | Result | Production Evidence (`tracegate-prod-verify.atlassian.net`) |
+| :--- | :--- | :--- |
+| G1 — Teamwork Graph (prod) | PASS | Footer read `SOP linked via Teamwork Graph · generation 1` (and `generation 2` after reset). Persisted `TWG_QUERY_KEY` worked on a cold site without per-site registration. |
+| G2 — Cold Setup & auto-attach | PASS | `Apps -> Your apps -> TraceGate Setup` reached `READY`, seeded `TGDEMO-1`, and confirmed `VALIDATOR ATTACHED checked through the Jira workflows API` via read-only `Check approval gate`. |
+| G3 — Initial native block | PASS | Native Jira Approve rejected; status stayed `In Review`. Production log: `TRACEGATE_VALIDATOR_RESULT { result: false, primary: 'BLOCKED_STALE_VERIFICATION' }`. |
+| G4 — Confluence title-edit trap | PASS | Title-only publish moved SOP to `v8`; panel refreshed cleanly without freezing; native Approve still blocked (`BLOCKED_STALE_VERIFICATION`). |
+| G5 — Rev 4 verification, review & Approve | PASS | `DEMO-004` + Owner Impact Review (`No change needed`) switched panel to `READY TO APPROVE`; native Approve succeeded (`Approved`). Production log: `TRACEGATE_VALIDATOR_RESULT { result: true, primary: 'PASS' }`. |
+| G6 — Instant Reset & `view.refresh()` | PASS | `TRACEGATE_RESET_MS 858` ms. Without a manual browser reload, Jira's top-level status pill flipped automatically from `Approved` back to `In Review`, and both Rev 3 blockers returned at `generation 2`. |
+| G7 — Rovo Reviewer | Verified on dev (§9) | Fresh Cloud Developer Bundle orgs redirect Rovo Chat to "Get Rovo" until Rovo is activated; Rovo Reviewer (`explain` + `draftRemediation` with verbatim `Draft key`) was verified live on Rovo-enabled site `one-atlas-h0r8q.atlassian.net` (§9). |

@@ -331,9 +331,12 @@ export async function createCompanyManagedProject(
     : { ok: false, cause: 'BAD_DATA' };
 }
 
+export type StatusCategory = 'TODO' | 'IN_PROGRESS' | 'DONE';
 export interface WorkflowStatusRef {
   id: ID;
   name: string;
+  /** Category of an existing status. Defaults: `In Review` IN_PROGRESS, `Approved` DONE (new statuses). */
+  statusCategory?: StatusCategory;
 }
 
 /**
@@ -351,8 +354,20 @@ export function buildWorkflowCreateBody(p: {
   return {
     scope: { type: 'GLOBAL' },
     statuses: [
-      { id: p.inReview.id, name: p.inReview.name, statusCategory: 'IN_PROGRESS', statusReference: ref(p.inReview) },
-      { id: p.approved.id, name: p.approved.name, statusCategory: 'IN_PROGRESS', statusReference: ref(p.approved) },
+      {
+        id: p.inReview.id,
+        name: p.inReview.name,
+        description: '',
+        statusCategory: p.inReview.statusCategory ?? 'IN_PROGRESS',
+        statusReference: ref(p.inReview),
+      },
+      {
+        id: p.approved.id,
+        name: p.approved.name,
+        description: '',
+        statusCategory: p.approved.statusCategory ?? 'DONE',
+        statusReference: ref(p.approved),
+      },
     ],
     workflows: [
       {

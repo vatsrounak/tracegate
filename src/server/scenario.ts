@@ -42,7 +42,7 @@ import type {
 } from '../shared/contracts';
 import { fenceOf, type Actor, type Deps } from './deps';
 import { buildPanel, evaluateDoc } from './evaluation';
-import { ensureWorkflow, ensureWorkflowScheme, fetchValidatorAri, findIssueByLabel, findIssueType, getProject, linkIssues } from './jira-setup';
+import { ensureWorkflow, ensureWorkflowScheme, fetchValidatorAri, findIssueByLabel, findIssueType, getProject, linkIssues, withSeedDiagnostics } from './jira-setup';
 import { conflict, fromFailure, ok, unavailable } from './result';
 import { BASELINE_REVIEWED_VERSION, SEEDED_PAGE_VERSION, SOP_BASE_TITLE, findPageByTitle, sopBody } from './sop';
 
@@ -208,21 +208,22 @@ async function commit(run: Run, step: string, resources: Resources = {}): Promis
 
 async function stepProject(run: Run): Promise<void> {
   const { deps, actor } = run;
+  const jira = withSeedDiagnostics('stepProject', deps.jiraUser);
   if (!res(run).projectId) {
     checkBudget(run);
     const key = res(run).projectKey ?? DEFAULT_PROJECT_KEY;
-    const existing = need(await getProject(deps.jiraUser, key));
+    const existing = need(await getProject(jira, key));
     if (existing) {
       if (!existing.classic) throw new Stop('SETUP'); // team-managed projects cannot run Forge workflow validators
       await commit(run, 'project', { projectId: existing.id, projectKey: existing.key });
     } else {
-      const made = need(await createCompanyManagedProject(deps.jiraUser, { key, name: 'TraceGate Demo', leadAccountId: actor.accountId }));
+      const made = need(await createCompanyManagedProject(jira, { key, name: 'TraceGate Demo', leadAccountId: actor.accountId }));
       await commit(run, 'project', { projectId: made.id, projectKey: made.key });
     }
   }
   if (!res(run).changeIssueTypeId) {
     checkBudget(run);
-    const typeId = need(await findIssueType(deps.jiraUser, res(run).projectId!));
+    const typeId = need(await findIssueType(jira, res(run).projectId!));
     await commit(run, 'project', { changeIssueTypeId: typeId });
   }
 }
@@ -444,6 +445,7 @@ async function runSeed(deps: Deps, actor: Actor, doc: TenantStoreDoc): Promise<T
     await finishSeed(run);
   } catch (e) {
     const cause: UnknownCause | 'BUDGET' = e instanceof Stop ? e.why : 'UPSTREAM';
+    console.log('TRACEGATE_SEED_STOP', { step: run.doc.scenario.step, cause });
     if (cause !== 'BUDGET' && cause !== 'CONFLICT') {
       // Remember why we stopped so Setup can say so. Best effort.
       const next: TenantStoreDoc = { scenario: { ...run.doc.scenario, lastError: cause }, ledger: run.doc.ledger };

@@ -19,7 +19,7 @@ TraceGate requires two things for the active revision: a verification run bound 
 
 Prerequisites: an Atlassian Cloud site with Jira and Confluence, and admin rights. Installing a Teamwork Graph app needs an org admin, which is normally the same person on a fresh site.
 
-1. Open the Forge Sharing install link: **[INSERT FORGE SHARING LINK]**
+1. Open the Forge Sharing install link: [Install TraceGate (Jira + Confluence)](https://developer.atlassian.com/console/install/4133af81-6261-4d8d-a703-742e0a9ef2db?signature=AYABeLWJmj3VuMyGR%2BvdXgCgMrsAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBaynK8xQil3gC6xKAJ0IlUQAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDJDUxh2jPCBahLrysAIBEIA7TU%2BdFeGy%2By3jOYHMBSGh3qQuNcecatXlK5INHAD2iSWxl%2BKb4O2k2M6w0YkwDF0ar12AUK8OoStpDYAAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgFMToyRz%2BqQVOpXGuhF3IKEAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMDgtqtpGSeSgYcOZOAgEQgDvxxwkvz0e9zdr5qrA1wdeAwlYiyGRcEyQlbd18kVDWCYZmX2TE6R5%2BcRkjp2mUhRBwzazq4jw%2FV%2FTpFgAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAT037AVS8E2XVvhK2jakXxsAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAy94uCIS%2FZB%2FZ4impcCARCAO%2BvrNCttVW%2F9u%2BJrSuOmtAIeHSuYjFx8Nf6wxluHGtXbbP8df6p4FzNXH5amPRHCSiwVEo9WBltFS0pyAgAAAAAMAAAQAAAAAAAAAAAAAAAAANh8eWgQzrRSpPHtg7egVhf%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADIfYC0SZKAiDLf8VXQgtQsrVRdkbZ%2F%2BugwBtZfsQP%2FDhk9ecTLe26y8BgBw0YSUzMP9aiMDm5gsXzTB3CziqDG%2F9uA%3D&product=confluence&product=jira)
 2. Choose your site and install on **both Jira and Confluence**. Accept the permissions.
 3. In Jira, open **Apps -> Your apps -> TraceGate Setup**.
 4. Choose a Confluence space (the first one is preselected).
@@ -36,11 +36,11 @@ Everything below runs with that single account. No second user is needed.
 4. **Owner impact review.** Choose **No change needed** (or **Updated**), add a rationale, and submit. The reviewer is the SOP owner, which is you. The panel shows `READY TO APPROVE`.
 5. **Native Approve.** Click **Approve** in Jira. The transition succeeds.
 6. **Reset.** Click **Reset Scenario** and confirm. In under a second the issue returns to `In Review` and both blockers are back.
-7. **Rovo.** Open the **TraceGate Reviewer** agent and ask:
+7. **Rovo (on Rovo-enabled sites).** Open the **TraceGate Reviewer** agent on the change issue and ask:
    - `Why am I blocked from approving this change?`
-   - `Draft a task for the missing verification`
+   - `Draft a task for the missing SOP impact review` (or `Draft a task for the missing verification`)
 
-   The agent explains the blocker and returns a draft with a draft key. It never creates issues, records evidence, or transitions anything.
+   The agent explains the blocker and returns a text-only draft with a verbatim `Draft key: <key>`. It never creates issues, records evidence, or transitions anything.
 
 ## Architecture
 
@@ -55,7 +55,7 @@ Everything below runs with that single account. No second user is needed.
 
 ```bash
 npm install
-npm test            # Vitest, 156 tests
+npm test            # Vitest, 199 tests
 npx tsc --noEmit    # typecheck
 npm run build       # Custom UI bundle into src/frontend/dist
 forge lint          # manifest validation
