@@ -4,6 +4,8 @@
 
 > *"This test passed. Let me show you why it can't approve this change."*
 
+**Demo video:** [Watch on YouTube](https://youtu.be/6fuY-fn4yc8)
+
 TraceGate is presented as a team's **configured design-change control**, in the context of FDA's revised 21 CFR Part 820 (Quality Management System Regulation, QMSR, effective Feb 2, 2026, incorporating ISO 13485:2016). It does not confer regulatory clearance and does not prevent recalls.
 
 ## The demo scenario
